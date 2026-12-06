@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd user agent: runs agentctl at login and restarts it if it crashes.
+  The installer's service option fills in __BIN__ and __HOME__ and loads it. By hand:
+    sed -e "s#__BIN__#$HOME/.local/bin/agentctl#" -e "s#__HOME__#$HOME#" \
+        deploy/dev.ntkumar.agentctl.plist > ~/Library/LaunchAgents/dev.ntkumar.agentctl.plist
+    mkdir -p ~/Library/Logs
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.ntkumar.agentctl.plist
+    agentctl url        # prints the dashboard URL with the token
+  Stop and remove:
+    launchctl bootout gui/$(id -u)/dev.ntkumar.agentctl
+    rm ~/Library/LaunchAgents/dev.ntkumar.agentctl.plist
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.ntkumar.agentctl</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__BIN__</string>
+		<string>serve</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Restart after a crash, but not after a clean exit (SIGTERM or launchctl stop). -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/agentctl.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/agentctl.log</string>
+</dict>
+</plist>

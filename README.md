@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/ntkumar/agentctl/main/install.sh | 
 agentctl                   # prints the dashboard URL
 ```
 
-Add `-s -- --service` after `sh` to also run it at login as a systemd user service (Linux). `--version vX.Y.Z` pins a release and `--dir DIR` changes the install directory. You can also download an archive from the GitHub Releases page by hand.
+Add `-s -- --service` after `sh` to also run it at login: a systemd user service on Linux, a launchd agent on macOS (`dev.ntkumar.agentctl`, logging to `~/Library/Logs/agentctl.log`). `--version vX.Y.Z` pins a release and `--dir DIR` changes the install directory. You can also download an archive from the GitHub Releases page by hand.
 
 | Platform | Status |
 |---|---|

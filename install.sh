@@ -8,7 +8,7 @@
 # Options (or environment variables):
 #   --version vX.Y.Z   AGENTCTL_VERSION        release tag to install (default: latest)
 #   --dir DIR          AGENTCTL_INSTALL_DIR    install directory (default: ~/.local/bin)
-#   --service                                  install and start a systemd user service (Linux)
+#   --service                                  run it at login: systemd user unit (Linux) or launchd agent (macOS)
 #   AGENTCTL_REPO            GitHub owner/name  (default: ntkumar/agentctl)
 #   AGENTCTL_DOWNLOAD_BASE   release base URL   (default: https://github.com/$AGENTCTL_REPO/releases)
 set -eu
@@ -42,12 +42,37 @@ latest_tag() {
   case $tag in v[0-9]*) say "$tag" ;; *) die "no published release found at $BASE" ;; esac
 }
 
+install_systemd_service() { # $1 = extracted archive dir
+  have systemctl || die "--service needs systemd"
+  unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  mkdir -p "$unit_dir"
+  sed "s#%h/.local/bin/agentctl#$BIN_DIR/agentctl#" "$1/deploy/agentctl.service" > "$unit_dir/agentctl.service"
+  systemctl --user daemon-reload
+  systemctl --user enable --now agentctl
+  say "Service started. Dashboard link: $BIN_DIR/agentctl url"
+}
+
+install_launchd_service() { # $1 = extracted archive dir
+  have launchctl || die "--service needs launchctl"
+  label=dev.ntkumar.agentctl
+  agents_dir="$HOME/Library/LaunchAgents"
+  plist="$agents_dir/$label.plist"
+  domain="gui/$(id -u)"
+  mkdir -p "$agents_dir" "$HOME/Library/Logs"
+  sed -e "s#__BIN__#$BIN_DIR/agentctl#" -e "s#__HOME__#$HOME#" "$1/deploy/$label.plist" > "$plist"
+  launchctl bootout "$domain/$label" >/dev/null 2>&1 || true # replace a running copy on upgrade
+  launchctl bootstrap "$domain" "$plist" || die "launchctl could not load $plist (log in to a desktop session and retry)"
+  launchctl kickstart "$domain/$label" >/dev/null 2>&1 || true
+  say "Service loaded ($label). Dashboard link: $BIN_DIR/agentctl url"
+  say "Logs: $HOME/Library/Logs/agentctl.log   Stop: launchctl bootout $domain/$label"
+}
+
 usage() {
   cat <<'USAGE'
 Usage: install.sh [--version vX.Y.Z] [--dir DIR] [--service]
   --version  release tag to install (default: latest; env AGENTCTL_VERSION)
   --dir      install directory (default: ~/.local/bin; env AGENTCTL_INSTALL_DIR)
-  --service  install and start a systemd user service (Linux)
+  --service  run agentctl at login (systemd user unit on Linux, launchd agent on macOS)
 USAGE
 }
 
@@ -61,6 +86,10 @@ main() {
       *) die "unknown option: $1" ;;
     esac
   done
+
+  if [ "$SERVICE" = 1 ]; then # the unit/plist is filled in with sed, so reject paths that would break it up front
+    case "$BIN_DIR$HOME" in *'#'*|*'&'*|*\\*) die "--service: install paths containing # & or backslash are not supported" ;; esac
+  fi
 
   case $(uname -s) in
     Linux)  os=linux ;;
@@ -99,14 +128,11 @@ main() {
   say "Installed $BIN_DIR/agentctl ($("$BIN_DIR/agentctl" version 2>/dev/null || echo unknown))"
 
   if [ "$SERVICE" = 1 ]; then
-    [ "$os" = linux ] || die "--service is only supported on Linux for now; on macOS run: agentctl"
-    have systemctl || die "--service needs systemd"
-    unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-    mkdir -p "$unit_dir"
-    sed "s#%h/.local/bin/agentctl#$BIN_DIR/agentctl#" "$tmp/deploy/agentctl.service" > "$unit_dir/agentctl.service"
-    systemctl --user daemon-reload
-    systemctl --user enable --now agentctl
-    say "Service started. Dashboard link: $BIN_DIR/agentctl url"
+    if [ "$os" = linux ]; then
+      install_systemd_service "$tmp"
+    else
+      install_launchd_service "$tmp"
+    fi
   fi
 
   case ":$PATH:" in
