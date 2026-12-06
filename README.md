@@ -1,0 +1,96 @@
+# agentctl
+
+A local control center for every AI agent running on your machine. One static Go binary (stdlib only, no dependencies) that serves a live dashboard on `127.0.0.1`.
+
+| What it finds | How |
+|---|---|
+| **Coding-agent CLIs**: Claude Code, Codex CLI, Gemini CLI, Qwen Code, Copilot CLI, Aider, Cursor Agent, OpenCode, Amp, Goose | `/proc` scan, matched on argv[0] or the script an interpreter (node, bun, python -m, uvx, npx) runs |
+| **MCP servers** | argv patterns (`*-mcp-*`, `@modelcontextprotocol/*`, `claude mcp serve`, `codex mcp-server`), nested under the agent that spawned them |
+| **Your platform agents** | heartbeat to `POST /api/v1/report` (Python and Go clients included) |
+| **Any other LLM-calling process** | established TCP sockets to resolved model-API IPs, or to local model ports (Ollama 11434, LM Studio 1234) |
+
+For each agent you get status (active, waiting for input, tool pending, paused, idle), CPU and RSS for the whole process tree, model, tokens and cost, a live activity feed (prompts, tool calls with their arguments, errors, new model connections), and controls: **Pause** (SIGSTOP the tree), **Resume**, **Stop** (SIGTERM), **Kill** (SIGKILL the tree) and **Focus** (switch tmux to the agent's pane).
+
+## Run
+
+```sh
+go build -ldflags "-X main.version=0.1.0" -o agentctl .   # Go >= 1.23
+./agentctl                 # prints:  Open: http://127.0.0.1:7777/#token=…
+./agentctl url             # print the URL again later
+```
+
+To run it as a systemd user service, see `deploy/agentctl.service`.
+
+Flags: `-addr`, `-config` (default `~/.config/agentctl/config.json`), `-token-file`, `-no-net`, `-proc`, `-v`. All config keys are optional; see `deploy/config.example.json`. Unknown keys are rejected.
+
+## Platform agents
+
+```python
+from agentctl_client import AgentctlReporter          # clients/python, stdlib only
+
+with AgentctlReporter("claims-triage-7", name="Claims triage", model="claude-sonnet-5-5",
+                      meta={"tenant": "acme", "workflow": "fnol"}) as rep:
+    rep.add_usage(input_tokens=1200, output_tokens=340, cache_read_tokens=9000)
+    rep.event("tool", "policy_lookup(P-1234)")
+    rep.set_status("waiting", "awaiting adjuster approval")
+```
+
+```go
+r, _ := agentctl.NewReporter(agentctl.Options{ID: "uw-risk-2", Model: "claude-haiku-4-5",
+	Meta: map[string]string{"tenant": "northwind"}})   // clients/go/agentctl
+go r.Run(ctx)                                          // sends done=true when ctx ends
+r.AddUsage(agentctl.Usage{Input: 3200, Output: 410})
+```
+
+Usage is sent as a cumulative total, so a dropped heartbeat loses nothing. The clients report their own PID, which links the entry to the process: you get CPU and memory, controls, and model sockets are attributed to it rather than listed as "other LLM". For agents that use more than one model, send `cost_usd` (`add_cost` / `AddCost`), because otherwise the cumulative usage is priced at the declared model's rate. A heartbeat missing for 60s marks the agent `stale`. `cmd/demo-reporter` is a runnable example.
+
+Raw API: `POST /api/v1/report` with `Authorization: Bearer <token>`:
+`{"id","name","status":"active|waiting|idle|error","status_note","pid","model","cwd","usage":{"input_tokens","output_tokens","cache_read_tokens","cache_write_5m_tokens","cache_write_1h_tokens"},"cost_usd","meta":{},"events":[{"type","summary","time"}],"done"}`
+
+Other endpoints: `GET /api/v1/state`, `GET /api/v1/events?since=<seq>`, `GET /api/v1/stream` (SSE, `state` and `event` messages, resumable with `Last-Event-ID`), `POST /api/v1/agents/{id}/control` `{"action":"pause|resume|terminate|kill|focus","tree":bool}`.
+
+## Security model
+
+The daemon runs as you and can signal your processes, so:
+
+- It only binds to loopback and refuses any other address.
+- Every API call needs a 256-bit token from `~/.config/agentctl/token`. The file is created with mode 0600, and agentctl refuses to start if the file is group- or world-readable. Other local users can reach the port but can't read the token.
+- The token is never served by the daemon. The dashboard receives it in the URL **fragment**, which browsers never send to servers, and keeps it in `localStorage`.
+- `Host` must be a loopback name, which blocks DNS rebinding. No CORS headers are sent, and the `Authorization` header forces a preflight, so other websites can't call the API. A strict CSP is set with no inline script, and all transcript text is rendered with `textContent`.
+- Before signalling a process, agentctl opens a pidfd (Go ≥ 1.23 `os.FindProcess`) and checks the process start time it recorded at discovery. A recycled PID is therefore never signalled. You can only signal processes you could already signal yourself, and never PID 1 or agentctl itself.
+- Command lines are shown with credential-looking flags, `*_KEY=` and `*_TOKEN=` values, and `sk-…`/`ghp_…` strings masked.
+- Run it as yourself, not root. As root it would show and control every user's agents.
+
+## How the numbers are derived (and where they can be wrong)
+
+- **Claude Code sessions** are read from `~/.claude/projects/<cwd with non-alphanumerics → '-'>/<session-id>.jsonl` (`$CLAUDE_CONFIG_DIR` is honoured). The session is tied to its process using the strongest evidence available, which the UI labels:
+  - `open-fd`: Claude Code holds `/tmp/claude-<uid>/<cwd>/<session-id>/…` open.
+  - `argv`: `--resume <id>` or `--session-id <id>` on the command line.
+  - `heuristic`: the newest unclaimed transcript for the same cwd that was written since the process started. With two agents in the same directory, the heuristic can swap them.
+- **Claude usage** is deduplicated per `(message.id, requestId)`, because one API response is written as several lines. Cache writes are split into 5-minute and 1-hour writes when the transcript records that split.
+- **Codex** rollouts are read from `~/.codex/sessions/YYYY/MM/DD/` (`$CODEX_HOME` is honoured). Their token totals are cumulative and priced at the session's current model. **Codex has no default prices**: add OpenAI prices under `"pricing"` in your config, or it shows tokens with cost `n/a`.
+- **Prices** are Anthropic list prices from the pricing docs page, captured 2026-12-05: standard rates, no batch, no data-residency surcharge. They're in `internal/pricing`, and any entry can be overridden in config. Models without a price are flagged as unpriced, never guessed. A `+` after a cost means part of the usage had no price.
+- **Gemini CLI and the other agents** get process, network and status data, but no transcript parsing yet.
+- **Status** is a heuristic built from the scheduler state, CPU over the whole tree and the last transcript turn:
+  - The assistant's last turn was text and the tree is quiet: *waiting for your input*.
+  - The last turn was a `tool_use` that's gone quiet: *tool pending (approval or long-running)*.
+- **Network detection** reads only agentctl's own network namespace. Containerised agents and traffic sent through an HTTP proxy are invisible to it. Endpoints behind shared CDN IPs, such as OpenAI and Google, are marked `possible` because unrelated traffic to the same IPs can match. Browsers are ignored through `ignore_comms`. If you set that key, it replaces the default list.
+- **Pausing** an agent mid-request can make its API stream time out when you resume it.
+
+## Layout
+
+```
+main.go                      flags, wiring, embedded UI
+internal/procfs              /proc readers (stat, fds, environ)
+internal/classify            agent / MCP rules
+internal/netwatch            /proc/net/tcp{,6} + endpoint resolution
+internal/transcript          Claude Code + Codex tailers, session discovery
+internal/pricing             price table, cost
+internal/monitor             discovery loop, status, ingest, controls, event hub
+internal/control             pidfd-guarded signals, tmux focus
+internal/server              HTTP API, SSE, auth
+web/                         dashboard (vanilla JS, no build step)
+clients/python, clients/go   heartbeat clients
+```
+
+`go test -race ./...` runs every test, including an end-to-end test against the real `/proc`. That test starts a fake agent with an MCP child, attaches a transcript, prices it, then pauses, resumes and kills the process tree.

@@ -1,0 +1,25 @@
+# systemd user unit.
+#   install -Dm755 agentctl ~/.local/bin/agentctl
+#   install -Dm644 deploy/agentctl.service ~/.config/systemd/user/agentctl.service
+#   systemctl --user daemon-reload && systemctl --user enable --now agentctl
+#   agentctl url        # prints the dashboard URL with the token
+[Unit]
+Description=agentctl - local AI agent control center
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/agentctl serve
+Restart=on-failure
+RestartSec=3
+# The daemon must see and signal your own processes, so no PrivateTmp,
+# ProtectProc or PID namespacing. It only needs read access to $HOME.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=%h
+ReadWritePaths=%h/.config/agentctl
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

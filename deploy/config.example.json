@@ -1,0 +1,18 @@
+{
+  "addr": "127.0.0.1:7777",
+  "interval": "2s",
+  "exited_retention": "10m",
+  "report_timeout": "60s",
+
+  "agent_rules": [
+    { "name": "Claims worker", "programs": ["claims-agent"] },
+    { "name": "Underwriting agent", "path_contains": ["/srv/agents/underwriting/"] }
+  ],
+
+  "llm_endpoints": [
+    { "host": "bedrock-runtime.us-east-1.amazonaws.com", "shared": true },
+    { "host": "llm-gateway.internal.example" }
+  ],
+
+  "local_model_ports": { "8000": "vllm", "8080": "llama.cpp" }
+}

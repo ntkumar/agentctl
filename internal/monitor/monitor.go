@@ -1,0 +1,816 @@
+// Package monitor discovers agents, tracks their state and feeds the hub.
+package monitor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/kumaran/agentctl/internal/classify"
+	"github.com/kumaran/agentctl/internal/control"
+	"github.com/kumaran/agentctl/internal/netwatch"
+	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/kumaran/agentctl/internal/procfs"
+	"github.com/kumaran/agentctl/internal/transcript"
+)
+
+// Agent kinds.
+const (
+	KindAgent    = "agent"    // coding-agent CLI
+	KindMCP      = "mcp"      // MCP server process
+	KindLLM      = "llm"      // other process talking to a model API
+	KindPlatform = "platform" // self-reported via the ingest API
+)
+
+// Statuses.
+const (
+	StatusActive  = "active"
+	StatusWaiting = "waiting"
+	StatusIdle    = "idle"
+	StatusPaused  = "paused"
+	StatusExited  = "exited"
+	StatusStale   = "stale"
+	StatusZombie  = "zombie"
+	StatusError   = "error"
+)
+
+// Control actions.
+const (
+	ActPause     = "pause"
+	ActResume    = "resume"
+	ActTerminate = "terminate"
+	ActKill      = "kill"
+	ActFocus     = "focus"
+)
+
+// Agent is the public view of one monitored entity.
+type Agent struct {
+	ID           string              `json:"id"`
+	Source       string              `json:"source"` // process | report
+	Kind         string              `json:"kind"`
+	Name         string              `json:"name"`
+	PID          int                 `json:"pid,omitempty"`
+	ParentID     string              `json:"parent_id,omitempty"`
+	Cmdline      string              `json:"cmdline,omitempty"`
+	Exe          string              `json:"exe,omitempty"`
+	Cwd          string              `json:"cwd,omitempty"`
+	User         uint32              `json:"uid"`
+	TTY          string              `json:"tty,omitempty"`
+	TmuxPane     string              `json:"tmux_pane,omitempty"`
+	StartedAt    time.Time           `json:"started_at"`
+	ExitedAt     *time.Time          `json:"exited_at,omitempty"`
+	Status       string              `json:"status"`
+	StatusNote   string              `json:"status_note,omitempty"`
+	CPU          float64             `json:"cpu"`   // % of one core, whole process tree
+	RSS          uint64              `json:"rss"`   // bytes, whole process tree
+	Procs        int                 `json:"procs"` // process tree size
+	Conns        []netwatch.Conn     `json:"conns,omitempty"`
+	Session      *transcript.Session `json:"session,omitempty"`
+	Model        string              `json:"model,omitempty"`
+	Usage        pricing.Usage       `json:"usage"`
+	CostUSD      float64             `json:"cost_usd"`
+	Unpriced     bool                `json:"unpriced,omitempty"`
+	LastActivity time.Time           `json:"last_activity,omitempty"`
+	Meta         map[string]string   `json:"meta,omitempty"`
+	Controls     []string            `json:"controls"`
+}
+
+// Totals summarises a snapshot.
+type Totals struct {
+	Agents   int     `json:"agents"`
+	Active   int     `json:"active"`
+	Waiting  int     `json:"waiting"`
+	MCP      int     `json:"mcp"`
+	LLM      int     `json:"llm"`
+	Platform int     `json:"platform"`
+	Tokens   int64   `json:"tokens"`
+	CostUSD  float64 `json:"cost_usd"`
+	Unpriced bool    `json:"unpriced"`
+}
+
+// State is a full snapshot.
+type State struct {
+	GeneratedAt time.Time `json:"generated_at"`
+	Agents      []Agent   `json:"agents"`
+	Totals      Totals    `json:"totals"`
+	Warnings    []string  `json:"warnings,omitempty"`
+}
+
+// Options configures a Monitor.
+type Options struct {
+	ProcRoot        string
+	Home            string
+	Interval        time.Duration
+	Classifier      *classify.Classifier
+	Net             *netwatch.Watcher // nil disables network detection
+	Prices          *pricing.Table
+	IgnoreComms     []string
+	ExitedRetention time.Duration
+	ReportTimeout   time.Duration
+	Hub             *Hub
+	Log             *slog.Logger
+}
+
+type tracked struct {
+	a          Agent
+	startTicks uint64
+	argv       []string
+	tsKind     string // transcript format
+	env        map[string]string
+	tailer     *transcript.Tailer
+	sidPending bool // session id known from fds but file not written yet
+	seenConns  map[string]bool
+	lastSeen   time.Time
+}
+
+// Monitor owns all discovery state. Exported methods are goroutine-safe.
+type Monitor struct {
+	o        Options
+	selfPID  int
+	uid      uint32
+	bootTime time.Time
+	ignore   map[string]bool
+	codexIdx *transcript.CodexIndex
+	kick     chan struct{}
+
+	mu       sync.Mutex
+	tracked  map[string]*tracked
+	prevCPU  map[string]uint64 // proc key -> ticks
+	lastTick time.Time
+	warnings []string
+}
+
+// New validates options and builds a Monitor.
+func New(o Options) (*Monitor, error) {
+	if o.ProcRoot == "" {
+		o.ProcRoot = "/proc"
+	}
+	if o.Hub == nil || o.Classifier == nil || o.Prices == nil {
+		return nil, errors.New("monitor: Hub, Classifier and Prices are required")
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	bt, err := procfs.BootTime(o.ProcRoot)
+	if err != nil {
+		return nil, fmt.Errorf("monitor: boot time: %w", err)
+	}
+	ig := map[string]bool{}
+	for _, c := range o.IgnoreComms {
+		ig[c] = true
+	}
+	return &Monitor{
+		o: o, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
+		codexIdx: transcript.NewCodexIndex(), kick: make(chan struct{}, 1),
+		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{},
+	}, nil
+}
+
+// Run ticks until ctx is cancelled.
+func (m *Monitor) Run(ctx context.Context) {
+	t := time.NewTicker(m.o.Interval)
+	defer t.Stop()
+	m.Tick(time.Now())
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-m.kick:
+		}
+		m.Tick(time.Now())
+	}
+}
+
+// Kick requests an immediate refresh (coalesced).
+func (m *Monitor) Kick() {
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Monitor) canInspect(p *procfs.Proc) bool { return m.uid == 0 || p.UID == m.uid }
+
+func (m *Monitor) startTime(ticks uint64) time.Time {
+	return m.bootTime.Add(time.Duration(ticks) * time.Second / procfs.ClockTicks)
+}
+
+func (m *Monitor) emit(t *tracked, typ, summary string, at time.Time, sub bool) {
+	m.o.Hub.Emit(Event{Time: at, AgentID: t.a.ID, AgentName: t.a.Name, Type: typ, Summary: summary, Sub: sub})
+}
+
+// Tick performs one discovery pass and publishes a snapshot.
+func (m *Monitor) Tick(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.warnings = m.warnings[:0]
+
+	procs, err := procfs.Scan(m.o.ProcRoot)
+	if err != nil {
+		m.warnings = append(m.warnings, "proc scan failed: "+err.Error())
+		m.o.Hub.PublishState(m.snapshotLocked(now))
+		return
+	}
+	children := make(map[int][]int, len(procs))
+	for pid, p := range procs {
+		children[p.PPID] = append(children[p.PPID], pid)
+	}
+
+	// 1. Classify.
+	classified := map[int]*classify.Result{}
+	for pid, p := range procs {
+		if pid == m.selfPID || len(p.Cmdline) == 0 { // kernel threads have no cmdline
+			continue
+		}
+		if r := m.o.Classifier.Classify(p.Cmdline); r != nil {
+			classified[pid] = r
+		}
+	}
+	for pid, r := range classified { // child processes of the same agent are not separate agents
+		if r.Kind != classify.KindAgent {
+			continue
+		}
+		for anc := procs[pid].PPID; anc > 1; {
+			if ar, ok := classified[anc]; ok && ar.Kind == classify.KindAgent && ar.Name == r.Name {
+				delete(classified, pid)
+				break
+			}
+			ap := procs[anc]
+			if ap == nil {
+				break
+			}
+			anc = ap.PPID
+		}
+	}
+	nearest := func(pid int, kinds ...string) int {
+		for anc := pid; anc > 1; {
+			if r, ok := classified[anc]; ok {
+				for _, k := range kinds {
+					if r.Kind == k {
+						return anc
+					}
+				}
+			}
+			p := procs[anc]
+			if p == nil {
+				return 0
+			}
+			anc = p.PPID
+		}
+		return 0
+	}
+
+	// Report agents that declared a PID own that PID's subtree.
+	reportByPID := map[int]*tracked{}
+	for _, t := range m.tracked {
+		if t.a.Source == "report" && t.a.PID > 0 && t.a.ExitedAt == nil {
+			if p := procs[t.a.PID]; p != nil && p.StartTicks == t.startTicks {
+				reportByPID[t.a.PID] = t
+			}
+		}
+	}
+	nearestReport := func(pid int) *tracked {
+		for anc := pid; anc > 1; {
+			if t := reportByPID[anc]; t != nil {
+				return t
+			}
+			p := procs[anc]
+			if p == nil {
+				return nil
+			}
+			anc = p.PPID
+		}
+		return nil
+	}
+
+	// 2. Network attribution.
+	fdCache := map[int][]procfs.FD{}
+	fds := func(pid int) []procfs.FD {
+		if v, ok := fdCache[pid]; ok {
+			return v
+		}
+		v := procfs.FDTargets(m.o.ProcRoot, pid)
+		fdCache[pid] = v
+		return v
+	}
+	connsByPID := map[int][]netwatch.Conn{}
+	reportConns := map[*tracked][]netwatch.Conn{}
+	if m.o.Net != nil {
+		snap, err := m.o.Net.Collect()
+		if err != nil {
+			m.warnings = append(m.warnings, "network scan failed: "+err.Error())
+		}
+		if len(snap) > 0 { // only walk fds when some LLM socket exists at all
+			for pid, p := range procs {
+				if !m.canInspect(p) || pid == m.selfPID {
+					continue
+				}
+				cs := snap.ForInodes(procfs.SocketInodes(fds(pid)))
+				if len(cs) == 0 {
+					continue
+				}
+				if owner := nearest(pid, classify.KindAgent, classify.KindMCP); owner != 0 {
+					connsByPID[owner] = append(connsByPID[owner], cs...)
+				} else if rt := nearestReport(pid); rt != nil {
+					reportConns[rt] = append(reportConns[rt], cs...)
+				} else if !m.ignore[p.Comm] {
+					classified[pid] = &classify.Result{Kind: KindLLM, Name: p.Comm}
+					connsByPID[pid] = append(connsByPID[pid], cs...)
+				}
+			}
+		}
+	}
+
+	// 3. Upsert process-backed entries.
+	dt := now.Sub(m.lastTick).Seconds()
+	nextCPU := make(map[string]uint64, len(m.prevCPU))
+	for _, p := range procs {
+		nextCPU[p.Key()] = p.CPUTicks()
+	}
+	seen := map[string]bool{}
+	var withTranscripts []*tracked
+	for pid, r := range classified {
+		p := procs[pid]
+		id := fmt.Sprintf("p:%d:%d", pid, p.StartTicks)
+		seen[id] = true
+		t := m.tracked[id]
+		if t == nil {
+			t = &tracked{startTicks: p.StartTicks, argv: p.Cmdline, tsKind: r.Transcript, seenConns: map[string]bool{}}
+			if m.canInspect(p) {
+				t.env = procfs.Environ(m.o.ProcRoot, pid)
+			}
+			t.a = Agent{
+				ID: id, Source: "process", Kind: r.Kind, Name: r.Name, PID: pid,
+				Cmdline: RedactArgs(p.Cmdline), Exe: p.Exe, Cwd: p.Cwd, User: p.UID,
+				TTY: procfs.TTYName(p.TTYNr), StartedAt: m.startTime(p.StartTicks),
+			}
+			if _, pane, ok := control.TmuxTarget(t.env); ok {
+				t.a.TmuxPane = pane
+			}
+			m.tracked[id] = t
+			m.emit(t, "lifecycle", "discovered "+kindLabel(r.Kind)+" pid "+fmt.Sprint(pid), now, false)
+		}
+		t.lastSeen = now
+		if p.Cwd != "" {
+			t.a.Cwd = p.Cwd
+		}
+		if r.Kind == KindMCP {
+			if owner := nearest(p.PPID, classify.KindAgent); owner != 0 {
+				t.a.ParentID = fmt.Sprintf("p:%d:%d", owner, procs[owner].StartTicks)
+			}
+		}
+
+		// Resource usage over the whole subtree.
+		tree := descendants(pid, children)
+		var dTicks uint64
+		var rss uint64
+		for _, q := range tree {
+			qp := procs[q]
+			rss += qp.RSSBytes
+			if prev, ok := m.prevCPU[qp.Key()]; ok && qp.CPUTicks() >= prev {
+				dTicks += qp.CPUTicks() - prev
+			}
+		}
+		t.a.RSS, t.a.Procs = rss, len(tree)
+		if dt > 0 && !m.lastTick.IsZero() {
+			t.a.CPU = float64(dTicks) / procfs.ClockTicks / dt * 100
+		}
+
+		// Connections and "new connection" events.
+		t.a.Conns = dedupeConns(connsByPID[pid])
+		for _, c := range t.a.Conns {
+			k := c.Host + "|" + c.Remote
+			if !t.seenConns[k] {
+				t.seenConns[k] = true
+				m.emit(t, "net", "connected to "+c.Host+" ("+c.Remote+")", now, false)
+			}
+		}
+
+		t.a.Controls = m.controlsFor(p, t)
+		if t.tsKind != "" && m.canInspect(p) {
+			withTranscripts = append(withTranscripts, t)
+		}
+		m.setProcStatus(t, p, now)
+	}
+	m.prevCPU = nextCPU
+	m.lastTick = now
+
+	// 4. Transcripts.
+	m.resolveSessions(withTranscripts, fds)
+	for _, t := range withTranscripts {
+		m.pollTranscript(t, now)
+		if p := procs[t.a.PID]; p != nil {
+			m.setProcStatus(t, p, now)
+		}
+	}
+
+	// 5. Report agents: attach conns, staleness.
+	for _, t := range m.tracked {
+		if t.a.Source != "report" {
+			continue
+		}
+		t.a.Conns = dedupeConns(reportConns[t])
+		if t.a.ExitedAt == nil && now.Sub(t.lastSeen) > m.o.ReportTimeout {
+			t.a.Status, t.a.StatusNote = StatusStale, "no heartbeat for "+now.Sub(t.lastSeen).Round(time.Second).String()
+		}
+		if t.a.PID > 0 {
+			if p := procs[t.a.PID]; p != nil && p.StartTicks == t.startTicks {
+				tree := descendants(t.a.PID, children)
+				var rss uint64
+				for _, q := range tree {
+					rss += procs[q].RSSBytes
+				}
+				t.a.RSS, t.a.Procs = rss, len(tree)
+				t.a.Controls = m.controlsFor(p, t)
+			} else {
+				t.a.Controls = nil
+			}
+		}
+	}
+
+	// 6. Exits and retention.
+	for id, t := range m.tracked {
+		switch {
+		case t.a.Source == "process" && !seen[id] && t.a.ExitedAt == nil:
+			x := now
+			t.a.ExitedAt, t.a.Status, t.a.StatusNote = &x, StatusExited, ""
+			t.a.CPU, t.a.Conns, t.a.Controls, t.tailer = 0, nil, nil, nil
+			m.emit(t, "lifecycle", "exited", now, false)
+		case t.a.Source == "report" && t.a.ExitedAt == nil && now.Sub(t.lastSeen) > 15*time.Minute:
+			x := now
+			t.a.ExitedAt, t.a.Status = &x, StatusExited
+		}
+		if t.a.ExitedAt != nil && now.Sub(*t.a.ExitedAt) > m.o.ExitedRetention {
+			delete(m.tracked, id)
+		}
+	}
+
+	m.o.Hub.PublishState(m.snapshotLocked(now))
+}
+
+func kindLabel(k string) string {
+	switch k {
+	case KindMCP:
+		return "MCP server"
+	case KindLLM:
+		return "LLM-calling process"
+	}
+	return "agent"
+}
+
+func descendants(root int, children map[int][]int) []int {
+	out := []int{root}
+	for i := 0; i < len(out); i++ {
+		out = append(out, children[out[i]]...)
+	}
+	return out
+}
+
+func dedupeConns(cs []netwatch.Conn) []netwatch.Conn {
+	if len(cs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := cs[:0:0]
+	for _, c := range cs {
+		k := c.Local + c.Remote
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Remote < out[j].Remote })
+	return out
+}
+
+func (m *Monitor) controlsFor(p *procfs.Proc, t *tracked) []string {
+	if !m.canInspect(p) || p.State == 'Z' || p.PID == 1 {
+		return nil
+	}
+	var c []string
+	if p.State == 'T' || p.State == 't' {
+		c = append(c, ActResume)
+	} else {
+		c = append(c, ActPause)
+	}
+	c = append(c, ActTerminate, ActKill)
+	if t.a.TmuxPane != "" {
+		c = append(c, ActFocus)
+	}
+	return c
+}
+
+// setProcStatus derives status from scheduler state, CPU and transcript.
+func (m *Monitor) setProcStatus(t *tracked, p *procfs.Proc, now time.Time) {
+	a := &t.a
+	switch p.State {
+	case 'T', 't':
+		a.Status, a.StatusNote = StatusPaused, "stopped (SIGSTOP)"
+		return
+	case 'Z':
+		a.Status, a.StatusNote = StatusZombie, "zombie; parent has not reaped it"
+		return
+	}
+	busy := a.CPU >= 3
+	if a.Session != nil {
+		recent := now.Sub(a.Session.LastEventAt) < 15*time.Second
+		switch a.Session.LastRole {
+		case transcript.RoleAssistantText:
+			if busy && recent {
+				a.Status, a.StatusNote = StatusActive, "responding"
+			} else {
+				a.Status, a.StatusNote = StatusWaiting, "waiting for your input"
+			}
+		case transcript.RoleAssistantTool:
+			if busy || recent {
+				a.Status, a.StatusNote = StatusActive, "running tool"
+			} else {
+				a.Status, a.StatusNote = StatusWaiting, "tool pending: approval needed or long-running"
+			}
+		case transcript.RoleUser, transcript.RoleToolResult:
+			if busy || len(a.Conns) > 0 || now.Sub(a.Session.LastEventAt) < 5*time.Minute {
+				a.Status, a.StatusNote = StatusActive, "model working"
+			} else {
+				a.Status, a.StatusNote = StatusIdle, "no transcript activity for "+now.Sub(a.Session.LastEventAt).Round(time.Minute).String()
+			}
+		default:
+			a.Status, a.StatusNote = StatusIdle, "new session"
+		}
+		return
+	}
+	switch {
+	case busy:
+		a.Status, a.StatusNote = StatusActive, fmt.Sprintf("%.0f%% CPU", a.CPU)
+	case len(a.Conns) > 0:
+		a.Status, a.StatusNote = StatusActive, fmt.Sprintf("%d open model connection(s)", len(a.Conns))
+	default:
+		a.Status, a.StatusNote = StatusIdle, ""
+		if t.tsKind != "" && t.sidPending {
+			a.StatusNote = "new session (no transcript yet)"
+		}
+	}
+}
+
+// resolveSessions ties transcripts to processes: strong matches (open fd,
+// argv) first, then the newest unclaimed file for the same cwd, assigned to
+// the most recently started process first.
+func (m *Monitor) resolveSessions(ts []*tracked, fds func(int) []procfs.FD) {
+	claimed := map[string]bool{}
+	var heur []*tracked
+	for _, t := range ts {
+		path, match, pending := m.strongMatch(t, fds)
+		t.sidPending = pending
+		switch {
+		case path != "":
+			claimed[path] = true
+			m.attach(t, path, match)
+		case pending:
+			t.tailer, t.a.Session = nil, nil
+		default:
+			heur = append(heur, t)
+		}
+	}
+	sort.Slice(heur, func(i, j int) bool { return heur[i].a.StartedAt.After(heur[j].a.StartedAt) })
+	for _, t := range heur {
+		var cands []transcript.FileInfo
+		switch t.tsKind {
+		case "claude":
+			cands = transcript.ClaudeCandidates(transcript.ClaudeConfigDir(t.env, m.o.Home), t.a.Cwd)
+		case "codex":
+			cands = m.codexIdx.Candidates(transcript.CodexHome(t.env, m.o.Home), t.a.Cwd, t.a.StartedAt)
+		}
+		chosen := ""
+		for _, c := range cands {
+			if !claimed[c.Path] && !c.ModTime.Before(t.a.StartedAt.Add(-time.Minute)) {
+				chosen = c.Path
+				break
+			}
+		}
+		if chosen == "" {
+			continue // nothing written since this process started
+		}
+		claimed[chosen] = true
+		m.attach(t, chosen, transcript.MatchHeuristic)
+	}
+}
+
+func (m *Monitor) strongMatch(t *tracked, fds func(int) []procfs.FD) (path, match string, pending bool) {
+	switch t.tsKind {
+	case "claude":
+		cfg := transcript.ClaudeConfigDir(t.env, m.o.Home)
+		sid, how := transcript.ClaudeSessionFromFDs(procfs.NonStdTargets(fds(t.a.PID))), transcript.MatchFD
+		if sid == "" {
+			sid, how = transcript.ClaudeSessionFromArgs(t.argv), transcript.MatchArgv
+		}
+		if sid == "" {
+			return "", "", false
+		}
+		if p := transcript.ClaudeTranscript(cfg, t.a.Cwd, sid); p != "" {
+			return p, how, false
+		}
+		return "", "", how == transcript.MatchFD
+	case "codex":
+		if p := transcript.CodexFromFDs(procfs.NonStdTargets(fds(t.a.PID))); p != "" {
+			return p, transcript.MatchFD, false
+		}
+	}
+	return "", "", false
+}
+
+func (m *Monitor) attach(t *tracked, path, match string) {
+	if t.tailer != nil && t.tailer.Path() == path {
+		return
+	}
+	switch t.tsKind {
+	case "claude":
+		t.tailer = transcript.NewClaude(path, transcript.SessionIDFromPath(path), match, m.o.Prices)
+	case "codex":
+		t.tailer = transcript.NewCodex(path, match, m.o.Prices)
+	default:
+		return
+	}
+	m.emit(t, "lifecycle", "session "+transcript.SessionIDFromPath(path)+" attached ("+match+")", time.Now(), false)
+}
+
+func (m *Monitor) pollTranscript(t *tracked, now time.Time) {
+	if t.tailer == nil {
+		return
+	}
+	evs, err := t.tailer.Poll(8 << 20)
+	if err != nil {
+		m.o.Log.Debug("transcript poll", "path", t.tailer.Path(), "err", err)
+		t.tailer, t.a.Session = nil, nil
+		return
+	}
+	for _, e := range evs {
+		m.emit(t, e.Type, e.Summary, e.Time, e.Sub)
+	}
+	s := t.tailer.Session()
+	t.a.Session = &s
+	t.a.Model, t.a.Usage, t.a.CostUSD, t.a.Unpriced = s.Model, s.Usage, s.CostUSD, s.Unpriced
+	t.a.LastActivity = s.LastEventAt
+	_ = now
+}
+
+func (m *Monitor) snapshotLocked(now time.Time) *State {
+	st := &State{GeneratedAt: now, Agents: make([]Agent, 0, len(m.tracked))}
+	st.Warnings = append(st.Warnings, m.warnings...)
+	for _, t := range m.tracked {
+		a := t.a
+		a.Conns = append([]netwatch.Conn(nil), a.Conns...)
+		a.Controls = append([]string(nil), a.Controls...)
+		if a.Session != nil {
+			s := *a.Session
+			a.Session = &s
+		}
+		if a.Meta != nil {
+			mm := make(map[string]string, len(a.Meta))
+			for k, v := range a.Meta {
+				mm[k] = v
+			}
+			a.Meta = mm
+		}
+		st.Agents = append(st.Agents, a)
+		if a.ExitedAt != nil {
+			continue
+		}
+		switch a.Kind {
+		case KindAgent:
+			st.Totals.Agents++
+		case KindMCP:
+			st.Totals.MCP++
+		case KindLLM:
+			st.Totals.LLM++
+		case KindPlatform:
+			st.Totals.Platform++
+		}
+		if a.Kind != KindMCP {
+			switch a.Status {
+			case StatusActive:
+				st.Totals.Active++
+			case StatusWaiting:
+				st.Totals.Waiting++
+			}
+		}
+	}
+	for _, a := range st.Agents { // cost includes exited agents still on screen
+		st.Totals.Tokens += a.Usage.Total()
+		st.Totals.CostUSD += a.CostUSD
+		st.Totals.Unpriced = st.Totals.Unpriced || a.Unpriced
+	}
+	order := map[string]int{KindAgent: 0, KindPlatform: 1, KindLLM: 2, KindMCP: 3}
+	sort.Slice(st.Agents, func(i, j int) bool {
+		a, b := st.Agents[i], st.Agents[j]
+		if (a.ExitedAt == nil) != (b.ExitedAt == nil) {
+			return a.ExitedAt == nil
+		}
+		if order[a.Kind] != order[b.Kind] {
+			return order[a.Kind] < order[b.Kind]
+		}
+		if !a.StartedAt.Equal(b.StartedAt) {
+			return a.StartedAt.After(b.StartedAt)
+		}
+		return a.ID < b.ID
+	})
+	return st
+}
+
+// ErrNotFound / ErrNotAllowed are returned by Control.
+var (
+	ErrNotFound   = errors.New("agent not found")
+	ErrNotAllowed = errors.New("action not allowed for this agent")
+)
+
+// Control performs an action on a process-backed agent.
+func (m *Monitor) Control(id, action string, tree bool) error {
+	m.mu.Lock()
+	t := m.tracked[id]
+	if t == nil {
+		m.mu.Unlock()
+		return ErrNotFound
+	}
+	allowed := false
+	for _, c := range t.a.Controls {
+		allowed = allowed || c == action
+	}
+	pid, start, env, name := t.a.PID, t.startTicks, t.env, t.a.Name
+	m.mu.Unlock()
+	if !allowed || pid <= 1 || pid == m.selfPID {
+		return ErrNotAllowed
+	}
+
+	var err error
+	switch action {
+	case ActPause:
+		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGSTOP, true, false)
+	case ActResume:
+		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGCONT, true, true)
+	case ActTerminate:
+		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGTERM, tree, false)
+	case ActKill:
+		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGKILL, tree, false)
+	case ActFocus:
+		err = control.FocusTmux(env)
+	default:
+		return ErrNotAllowed
+	}
+	summary := action
+	if tree && (action == ActTerminate || action == ActKill) {
+		summary += " (process tree)"
+	}
+	if err != nil {
+		summary += " failed: " + err.Error()
+	}
+	m.o.Hub.Emit(Event{AgentID: id, AgentName: name, Type: "control", Summary: summary})
+	m.Kick()
+	return err
+}
+
+var (
+	secretFlag   = regexp.MustCompile(`(?i)^--?[\w.-]*(key|token|secret|passw(or)?d|credential|auth)[\w.-]*$`)
+	secretFlagEq = regexp.MustCompile(`(?i)^(--?[\w.-]*(?:key|token|secret|passw(?:or)?d|credential|auth)[\w.-]*=).+$`)
+	secretEnv    = regexp.MustCompile(`^([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)[A-Z0-9_]*=).+$`)
+	bearerish    = regexp.MustCompile(`(?i)^(sk-|sk_|xox[bap]-|ghp_|gho_|github_pat_|AKIA)[A-Za-z0-9_\-]{8,}`)
+	authValue    = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{8,}`)
+	urlUserinfo  = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.\-]*://[^/\s:@]*):[^/\s@]+@`)
+)
+
+// RedactArgs joins argv for display with credential-looking values masked.
+func RedactArgs(argv []string) string {
+	out := make([]string, len(argv))
+	redactNext := false
+	for i, a := range argv {
+		switch {
+		case redactNext:
+			out[i], redactNext = "[REDACTED]", false
+			continue
+		case secretFlagEq.MatchString(a):
+			out[i] = secretFlagEq.ReplaceAllString(a, "${1}[REDACTED]")
+		case secretEnv.MatchString(a):
+			out[i] = secretEnv.ReplaceAllString(a, "${1}[REDACTED]")
+		case bearerish.MatchString(a):
+			out[i] = "[REDACTED]"
+		case authValue.MatchString(a) || urlUserinfo.MatchString(a):
+			out[i] = authValue.ReplaceAllString(a, "${1} [REDACTED]")
+			out[i] = urlUserinfo.ReplaceAllString(out[i], "${1}:[REDACTED]@")
+		case secretFlag.MatchString(a):
+			out[i], redactNext = a, true
+		default:
+			out[i] = a
+		}
+	}
+	s := strings.Join(out, " ")
+	if len(s) > 2000 {
+		s = clip(s, 2000)
+	}
+	return s
+}

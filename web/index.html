@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentctl</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">◆</span> agentctl <span id="conn" class="conn off" title="stream status">offline</span></div>
+  <div id="totals" class="totals"></div>
+</header>
+
+<div id="auth" class="auth hidden">
+  <h2>Token required</h2>
+  <p>Open the URL printed by <code>agentctl url</code>. It carries the API token in the URL fragment, which is never sent to the server.</p>
+</div>
+
+<div id="warnings" class="warnings hidden"></div>
+
+<main id="app" class="hidden">
+  <section class="agents">
+    <div class="toolbar">
+      <input id="filter" type="search" placeholder="Filter by name, cwd, model, pid…" autocomplete="off">
+      <label><input id="showExited" type="checkbox" checked> exited</label>
+      <label><input id="showMcp" type="checkbox" checked> MCP</label>
+    </div>
+    <div id="groups"></div>
+  </section>
+
+  <aside class="side">
+    <div id="detail" class="detail hidden"></div>
+    <div class="feed-head">
+      <h3>Activity</h3>
+      <select id="feedType">
+        <option value="">all types</option>
+        <option value="tool">tool</option>
+        <option value="prompt">prompt</option>
+        <option value="message">message</option>
+        <option value="error">error</option>
+        <option value="net">net</option>
+        <option value="lifecycle">lifecycle</option>
+        <option value="control">control</option>
+      </select>
+      <button id="feedScope" class="ghost" type="button">all agents</button>
+      <button id="feedPause" class="ghost" type="button">pause</button>
+    </div>
+    <ol id="feed" class="feed"></ol>
+  </aside>
+</main>
+</body>
+</html>

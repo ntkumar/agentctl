@@ -1,0 +1,221 @@
+package monitor
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kumaran/agentctl/internal/classify"
+	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/kumaran/agentctl/internal/procfs"
+)
+
+func copyBin(t *testing.T, src, dst string) {
+	t.Helper()
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newTestMonitor(t *testing.T, home string, rules ...classify.Rule) (*Monitor, *Hub) {
+	t.Helper()
+	hub := NewHub(500)
+	m, err := New(Options{
+		ProcRoot: "/proc", Home: home, Interval: time.Second,
+		Classifier: classify.New(rules), Prices: pricing.NewTable(nil),
+		ExitedRetention: time.Minute, ReportTimeout: time.Minute, Hub: hub,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, hub
+}
+
+func find(st *State, pred func(Agent) bool) *Agent {
+	for i := range st.Agents {
+		if pred(st.Agents[i]) {
+			return &st.Agents[i]
+		}
+	}
+	return nil
+}
+
+func waitState(t *testing.T, pid int, want byte) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if p, err := procfs.Read("/proc", pid); err == nil && p.State == want {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("pid %d never reached state %c", pid, want)
+}
+
+// End to end against the real /proc: a fake agent (a renamed /bin/sh) that
+// spawns a fake MCP server (a renamed /bin/sleep), plus a transcript. The fake
+// uses its own rule and name so that, when the test itself runs under a real
+// Claude Code, Tick's same-name-ancestor dedupe does not drop it.
+func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
+	bin, home, work := t.TempDir(), t.TempDir(), t.TempDir()
+	copyBin(t, "/bin/sh", filepath.Join(bin, "e2e-agent"))
+	copyBin(t, "/bin/sleep", filepath.Join(bin, "mcp-server-fetch"))
+
+	cmd := exec.Command(filepath.Join(bin, "e2e-agent"), "-c", filepath.Join(bin, "mcp-server-fetch")+" 300 & wait")
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(), "TMUX=/tmp/tmux-test/default,1,0", "TMUX_PANE=%7")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+
+	cwd, _ := filepath.EvalSymlinks(work)
+	projDir := filepath.Join(home, ".claude", "projects", strings.NewReplacer("/", "-", ".", "-", "_", "-").Replace(cwd))
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := "0f8e2b5c-1111-4222-8333-944455556666"
+	line := `{"type":"assistant","sessionId":"` + sid + `","timestamp":"` + time.Now().UTC().Format(time.RFC3339) +
+		`","requestId":"r1","message":{"id":"m1","role":"assistant","model":"claude-opus-4-5","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":1000,"output_tokens":100}}}` + "\n"
+	if err := os.WriteFile(filepath.Join(projDir, sid+".jsonl"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, hub := newTestMonitor(t, home, classify.Rule{Name: "E2E Agent", Programs: []string{"e2e-agent"}, Transcript: "claude"})
+	time.Sleep(100 * time.Millisecond) // let the child spawn
+	m.Tick(time.Now())
+	time.Sleep(50 * time.Millisecond)
+	m.Tick(time.Now())
+	st := hub.Latest()
+
+	agent := find(st, func(a Agent) bool { return a.PID == cmd.Process.Pid })
+	if agent == nil {
+		t.Fatalf("agent pid %d not found in %+v", cmd.Process.Pid, st.Agents)
+	}
+	if agent.Kind != KindAgent || agent.Name != "E2E Agent" || agent.TmuxPane != "%7" || agent.Procs < 2 {
+		t.Fatalf("agent fields: %+v", agent)
+	}
+	if agent.Session == nil || agent.Session.ID != sid || agent.Usage.Output != 100 {
+		t.Fatalf("session not attached: %+v", agent.Session)
+	}
+	wantCost := (1000*5 + 100*25) / 1e6
+	if fmt.Sprintf("%.6f", agent.CostUSD) != fmt.Sprintf("%.6f", wantCost) {
+		t.Fatalf("cost %v want %v", agent.CostUSD, wantCost)
+	}
+	if agent.Status != StatusWaiting {
+		t.Fatalf("status %s (%s)", agent.Status, agent.StatusNote)
+	}
+	mcp := find(st, func(a Agent) bool { return a.Kind == KindMCP && a.ParentID == agent.ID })
+	if mcp == nil || mcp.Name != "mcp-server-fetch" {
+		t.Fatalf("mcp child not attributed: %+v", st.Agents)
+	}
+
+	// Pause the tree, verify both processes stopped, resume.
+	if err := m.Control(agent.ID, ActPause, true); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, agent.PID, 'T')
+	waitState(t, mcp.PID, 'T')
+	m.Tick(time.Now())
+	if a := find(hub.Latest(), func(a Agent) bool { return a.ID == agent.ID }); a.Status != StatusPaused || a.Controls[0] != ActResume {
+		t.Fatalf("after pause: %s %v", a.Status, a.Controls)
+	}
+	if err := m.Control(agent.ID, ActPause, true); err != ErrNotAllowed {
+		t.Fatalf("double pause should be rejected, got %v", err)
+	}
+	if err := m.Control(agent.ID, ActResume, true); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, mcp.PID, 'S')
+
+	// Kill the tree; the agent must be reported as exited.
+	if err := m.Control(agent.ID, ActKill, true); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	m.Tick(time.Now())
+	if a := find(hub.Latest(), func(a Agent) bool { return a.ID == agent.ID }); a == nil || a.Status != StatusExited || len(a.Controls) != 0 {
+		t.Fatalf("after kill: %+v", a)
+	}
+	if err := m.Control(agent.ID, ActKill, true); err != ErrNotAllowed {
+		t.Fatalf("control on exited agent: %v", err)
+	}
+	var sawKill bool
+	for _, e := range hub.Since(0, 0) {
+		sawKill = sawKill || (e.Type == "control" && strings.HasPrefix(e.Summary, "kill"))
+	}
+	if !sawKill {
+		t.Fatal("no control event recorded")
+	}
+}
+
+func TestStalePIDIsNotSignalled(t *testing.T) {
+	m, _ := newTestMonitor(t, t.TempDir())
+	cmd := exec.Command("/bin/sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	// Forge a tracked entry whose start time does not match the live process.
+	m.tracked["p:x"] = &tracked{a: Agent{ID: "p:x", PID: cmd.Process.Pid, Controls: []string{ActKill}}, startTicks: 1}
+	if err := m.Control("p:x", ActKill, false); err == nil {
+		t.Fatal("expected stale-identity error")
+	}
+	if p, err := procfs.Read("/proc", cmd.Process.Pid); err != nil || p.State == 'Z' {
+		t.Fatal("process was signalled despite identity mismatch")
+	}
+}
+
+func TestIngest(t *testing.T) {
+	m, hub := newTestMonitor(t, t.TempDir())
+	cost := 0.5
+	err := m.Ingest(Report{ID: "claims-1", Name: "Claims triage", Status: "waiting", Model: "claude-haiku-4-5",
+		PID: os.Getpid(), Usage: &ReportUsage{Input: 1_000_000}, Meta: map[string]string{"tenant": "acme"},
+		Events: []ReportEvent{{Type: "tool", Summary: "policy_lookup"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Tick(time.Now())
+	a := find(hub.Latest(), func(a Agent) bool { return a.ID == "r:claims-1" })
+	if a == nil || a.Kind != KindPlatform || a.Status != StatusWaiting || a.CostUSD != 1 || a.Meta["tenant"] != "acme" || a.PID != os.Getpid() {
+		t.Fatalf("report agent: %+v", a)
+	}
+	if err := m.Ingest(Report{ID: "claims-1", CostUSD: &cost, Done: true}); err != nil {
+		t.Fatal(err)
+	}
+	m.Tick(time.Now())
+	a = find(hub.Latest(), func(a Agent) bool { return a.ID == "r:claims-1" })
+	if a.Status != StatusExited || a.CostUSD != 0.5 {
+		t.Fatalf("done report: %+v", a)
+	}
+	for _, bad := range []Report{{ID: ""}, {ID: "a b"}, {ID: "x", Status: "dancing"}, {ID: "x", Events: []ReportEvent{{Type: "Bad Type"}}}} {
+		if err := m.Ingest(bad); err == nil {
+			t.Errorf("accepted invalid report %+v", bad)
+		}
+	}
+}
+
+func TestRedactArgs(t *testing.T) {
+	cases := map[string]string{
+		"agent --api-key sk-abc123456789 --model x":      "agent --api-key [REDACTED] --model x",
+		"agent --token=abcdef --v":                       "agent --token=[REDACTED] --v",
+		"env ANTHROPIC_API_KEY=sk-ant-xyz claude":        "env ANTHROPIC_API_KEY=[REDACTED] claude",
+		"tool ghp_abcdefghijklmnop":                      "tool [REDACTED]",
+		"claude --resume 0f8e2b5c-1111-4222-8333-944455": "claude --resume 0f8e2b5c-1111-4222-8333-944455",
+	}
+	for in, want := range cases {
+		if got := RedactArgs(strings.Fields(in)); got != want {
+			t.Errorf("RedactArgs(%q)=%q want %q", in, got, want)
+		}
+	}
+}
