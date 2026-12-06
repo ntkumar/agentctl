@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/ntkumar/agentctl/internal/monitor"
+	"github.com/ntkumar/agentctl/internal/usage"
 )
 
 // Server wires HTTP handlers to the monitor.
@@ -37,12 +38,16 @@ type Server struct {
 	token []byte
 	ui    fs.FS
 	log   *slog.Logger
+	usage *usage.Tracker // optional; /api/v1/usage answers 503 without it
 }
 
 // New returns a Server. ui must contain index.html.
 func New(mon *monitor.Monitor, hub *monitor.Hub, token string, ui fs.FS, log *slog.Logger) *Server {
 	return &Server{mon: mon, hub: hub, token: []byte(token), ui: ui, log: log}
 }
+
+// SetUsage enables the usage-history endpoint.
+func (s *Server) SetUsage(u *usage.Tracker) { s.usage = u }
 
 // Handler builds the root handler.
 func (s *Server) Handler() http.Handler {
@@ -51,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.Handle("GET /api/v1/state", s.auth(false, http.HandlerFunc(s.getState)))
 	mux.Handle("GET /api/v1/events", s.auth(false, http.HandlerFunc(s.getEvents)))
+	mux.Handle("GET /api/v1/usage", s.auth(false, http.HandlerFunc(s.getUsage)))
 	mux.Handle("GET /api/v1/stream", s.auth(true, http.HandlerFunc(s.stream)))
 	mux.Handle("POST /api/v1/agents/{id}/control", s.auth(false, http.HandlerFunc(s.postControl)))
 	mux.Handle("POST /api/v1/report", s.auth(false, http.HandlerFunc(s.postReport)))
@@ -144,6 +150,26 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 		limit = 200
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": s.hub.Since(since, limit)})
+}
+
+// maxUsageDays caps the requested window (ten years); 0 means everything.
+const maxUsageDays = 3650
+
+func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) {
+	if s.usage == nil {
+		writeErr(w, http.StatusServiceUnavailable, "usage history is not enabled")
+		return
+	}
+	days := 30
+	if v := r.URL.Query().Get("days"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > maxUsageDays {
+			writeErr(w, http.StatusBadRequest, "days must be an integer from 0 (all) to "+strconv.Itoa(maxUsageDays))
+			return
+		}
+		days = n
+	}
+	writeJSON(w, http.StatusOK, s.usage.Snapshot(days))
 }
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {

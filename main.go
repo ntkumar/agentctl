@@ -27,6 +27,7 @@ import (
 	"github.com/ntkumar/agentctl/internal/netwatch"
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/server"
+	"github.com/ntkumar/agentctl/internal/usage"
 )
 
 //go:embed web
@@ -140,9 +141,11 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	api := server.New(mon, hub, token, ui, log)
+	api.SetUsage(usage.New(usage.Options{Home: home, Prices: pricing.NewTable(cfg.Pricing), Log: log}))
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           server.New(mon, hub, token, ui, log).Handler(),
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends SSE streams on shutdown
 		IdleTimeout:       120 * time.Second,

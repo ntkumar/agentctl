@@ -56,6 +56,10 @@ type claudeParser struct {
 	prices      *pricing.Table
 	seen        map[string]seenUsage
 	lastToolKey string
+	// collect, when set, receives each usage-bearing line instead of the parser
+	// accounting it into the session. History scans use it so that dedupe can run
+	// across files (see ReplayClaude).
+	collect func(Obs)
 }
 
 type seenUsage struct {
@@ -147,37 +151,62 @@ func dedupeKey(l *claudeLine) string {
 	return l.Message.ID + "|" + l.RequestID
 }
 
-func (p *claudeParser) account(l *claudeLine, s *Session) {
-	u := l.Message.Usage.toUsage()
-	model := l.Message.Model
-	key := dedupeKey(l)
-	prev, dup := p.seen[key]
+// usageStep is the effect of one usage-bearing line after deduplication.
+type usageStep struct {
+	delta  pricing.Usage
+	next   pricing.Usage // deduplicated usage of the response after this line
+	cost   float64       // change in cost; only meaningful when priced
+	priced bool
+	newReq bool // first sighting of this response
+}
+
+// applyClaudeUsage is the single rule for turning a (possibly repeated) usage
+// report into a delta: usage is deduplicated per key keeping the element-wise
+// maximum, and cost moves by the difference between the new and old price of
+// that maximum. Both the live tailer and history scans use it.
+func applyClaudeUsage(prices *pricing.Table, seen map[string]seenUsage, key, model string, u pricing.Usage) usageStep {
+	prev, dup := seen[key]
 	if key == "" {
 		dup = false
 	}
 	next := u
 	if dup {
 		next = prev.u.Max(u)
-	} else {
-		s.Requests++
 	}
-	delta := next.Sub(prev.u)
-	if !dup {
-		delta = next
+	st := usageStep{delta: next, next: next, newReq: !dup}
+	if dup {
+		st.delta = next.Sub(prev.u)
 	}
-	s.Usage.Add(delta)
-	newCost, okNew := p.prices.Cost(model, next)
+	newCost, okNew := prices.Cost(model, next)
 	oldCost := 0.0
 	if dup {
-		oldCost, _ = p.prices.Cost(prev.model, prev.u)
+		oldCost, _ = prices.Cost(prev.model, prev.u)
 	}
 	if okNew {
-		s.CostUSD += newCost - oldCost
-	} else if next.Total() > 0 {
-		s.Unpriced = true
+		st.cost, st.priced = newCost-oldCost, true
 	}
 	if key != "" {
-		p.seen[key] = seenUsage{model: model, u: next}
+		seen[key] = seenUsage{model: model, u: next}
+	}
+	return st
+}
+
+func (p *claudeParser) account(l *claudeLine, s *Session) {
+	u := l.Message.Usage.toUsage()
+	key := dedupeKey(l)
+	if p.collect != nil {
+		p.collect(Obs{Key: key, Time: l.Timestamp, Model: l.Message.Model, Usage: u})
+		return
+	}
+	st := applyClaudeUsage(p.prices, p.seen, key, l.Message.Model, u)
+	if st.newReq {
+		s.Requests++
+	}
+	s.Usage.Add(st.delta)
+	if st.priced {
+		s.CostUSD += st.cost
+	} else if st.next.Total() > 0 {
+		s.Unpriced = true
 	}
 }
 

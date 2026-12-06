@@ -44,6 +44,8 @@ type codexPayload struct {
 
 type codexParser struct {
 	prices *pricing.Table
+	// collect, when set, receives the usage added by each token_count line.
+	collect func(Record)
 }
 
 func newCodexParser(p *pricing.Table) *codexParser { return &codexParser{prices: p} }
@@ -78,7 +80,11 @@ func (p *codexParser) parse(line []byte, s *Session, emit func(Event)) {
 		case "token_count":
 			if pl.Info != nil {
 				t := pl.Info.Total
-				s.Usage = pricing.Usage{Input: t.Input - t.Cached, CacheRead: t.Cached, Output: t.Output, Reasoning: t.Reasoning}
+				next := pricing.Usage{Input: t.Input - t.Cached, CacheRead: t.Cached, Output: t.Output, Reasoning: t.Reasoning}
+				if p.collect != nil {
+					p.record(s, next, ts)
+				}
+				s.Usage = next
 				s.Requests++
 				p.reprice(s)
 			}
@@ -116,6 +122,25 @@ func (p *codexParser) parse(line []byte, s *Session, emit func(Event)) {
 			}
 		}
 	}
+}
+
+// record reports what a token_count line added to the running total. Repeated
+// totals add nothing; a total that went down means the counter restarted.
+func (p *codexParser) record(s *Session, next pricing.Usage, ts time.Time) {
+	delta := next.Sub(s.Usage)
+	if delta.Input < 0 || delta.Output < 0 || delta.CacheRead < 0 {
+		delta = next
+	}
+	if delta.Total() == 0 {
+		return
+	}
+	r := Record{Time: ts, Model: s.Model, Usage: delta, Requests: 1}
+	if s.Model != "" {
+		if c, ok := p.prices.Cost(s.Model, delta); ok {
+			r.CostUSD, r.Priced = c, true
+		}
+	}
+	p.collect(r)
 }
 
 func (p *codexParser) reprice(s *Session) {

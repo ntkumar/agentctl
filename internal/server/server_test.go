@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -16,6 +18,7 @@ import (
 	"github.com/ntkumar/agentctl/internal/classify"
 	"github.com/ntkumar/agentctl/internal/monitor"
 	"github.com/ntkumar/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/usage"
 )
 
 const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -66,6 +69,8 @@ func TestAuthAndHostGuard(t *testing.T) {
 		{"no token", "/api/v1/state", "", "", 401},
 		{"wrong token", "/api/v1/state", "", strings.Repeat("0", 64), 401},
 		{"ok", "/api/v1/state", "", tok, 200},
+		{"usage needs a token", "/api/v1/usage", "", "", 401},
+		{"usage rejects foreign host", "/api/v1/usage", "evil.example:7777", tok, 403},
 		{"localhost host", "/api/v1/state", "localhost:7777", tok, 200},
 		{"rebinding host", "/api/v1/state", "evil.example:7777", tok, 403},
 		{"rebinding host ui", "/", "attacker.test", "", 403},
@@ -81,6 +86,54 @@ func TestAuthAndHostGuard(t *testing.T) {
 	res := do(t, "GET", ts.URL+"/", "", "", "")
 	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || res.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Errorf("headers: %v", res.Header)
+	}
+}
+
+func TestUsageEndpoint(t *testing.T) {
+	ts, _ := setup(t) // no tracker configured
+	if res := do(t, "GET", ts.URL+"/api/v1/usage", "", tok, ""); res.StatusCode != 503 {
+		t.Fatalf("without a tracker: %d", res.StatusCode)
+	}
+
+	home := t.TempDir()
+	dir := filepath.Join(home, ".claude", "projects", "p")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().Format("2006-01-02")
+	line := `{"type":"assistant","timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","requestId":"r","message":{"id":"m","role":"assistant","model":"claude-opus-4-5","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":1000,"output_tokens":100}}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hub := monitor.NewHub(100)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	m, err := monitor.New(monitor.Options{Home: home, Interval: time.Second, Classifier: classify.New(nil),
+		Prices: pricing.NewTable(nil), ExitedRetention: time.Minute, ReportTimeout: time.Minute, Hub: hub, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := usage.New(usage.Options{Home: home, Prices: pricing.NewTable(nil)})
+	tr.Scan()
+	api := New(m, hub, tok, fstest.MapFS{"index.html": {Data: []byte("x")}}, log)
+	api.SetUsage(tr)
+	srv := httptest.NewServer(api.Handler())
+	t.Cleanup(srv.Close)
+
+	res := do(t, "GET", srv.URL+"/api/v1/usage?days=7", "", tok, "")
+	var rep usage.Report
+	if err := json.NewDecoder(res.Body).Decode(&rep); err != nil || res.StatusCode != 200 {
+		t.Fatalf("status %d err %v", res.StatusCode, err)
+	}
+	if len(rep.Rows) != 1 || rep.Rows[0].Date != day || rep.Rows[0].Usage.Input != 1000 || rep.Rows[0].Model != "claude-opus-4-5" {
+		t.Fatalf("report: %+v", rep)
+	}
+	for _, bad := range []string{"days=-1", "days=abc", "days=99999", "days=1.5"} {
+		if res := do(t, "GET", srv.URL+"/api/v1/usage?"+bad, "", tok, ""); res.StatusCode != 400 {
+			t.Errorf("%s: got %d want 400", bad, res.StatusCode)
+		}
+	}
+	if res := do(t, "GET", srv.URL+"/api/v1/usage?days=0", "", tok, ""); res.StatusCode != 200 {
+		t.Errorf("days=0 (all time): %d", res.StatusCode)
 	}
 }
 
