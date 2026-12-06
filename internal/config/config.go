@@ -69,6 +69,10 @@ func Defaults() Config {
 		IgnoreComms: []string{
 			"firefox", "firefox-bin", "chrome", "chromium", "brave", "msedge", "vivaldi-bin",
 			"Isolated Web Co", "Web Content", "Socket Process", "ThreadPoolForeg", "Chrome_ChildIOT",
+			// macOS: executable names, which ps reports in full.
+			"Google Chrome", "Google Chrome Helper", "Brave Browser", "Brave Browser Helper",
+			"Microsoft Edge", "Microsoft Edge Helper", "Arc", "Arc Helper", "Safari",
+			"com.apple.WebKit.Networking", "firefox", "plugin-container",
 		},
 	}
 }

@@ -54,6 +54,8 @@ func New(procRoot string) (Source, error) {
 	switch runtime.GOOS {
 	case "linux":
 		return NewLinux(procRoot), nil
+	case "darwin":
+		return NewPS(), nil
 	}
-	return nil, fmt.Errorf("unsupported OS %q: agentctl currently supports Linux", runtime.GOOS)
+	return nil, fmt.Errorf("unsupported OS %q: agentctl supports Linux and macOS (on Windows, use WSL2)", runtime.GOOS)
 }

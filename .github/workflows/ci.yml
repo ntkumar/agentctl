@@ -9,7 +9,13 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # macOS runs the real ps/lsof backend (TestPSAgainstRealTools) and the
+    # end-to-end monitor test: it is the only check of the Darwin process source.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -21,8 +27,10 @@ jobs:
       - run: go test -race ./...
       - name: cross-compile
         run: |
-          for arch in amd64 arm64; do
-            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -o /dev/null .
+          for os in linux darwin; do
+            for arch in amd64 arm64; do
+              GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -o /dev/null .
+            done
           done
       - name: installer syntax
         run: sh -n install.sh

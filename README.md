@@ -25,7 +25,7 @@ Add `-s -- --service` after `sh` to also run it at login as a systemd user servi
 | Platform | Status |
 |---|---|
 | Linux (amd64, arm64) | Supported |
-| macOS | Planned (needs a non-`/proc` process backend) |
+| macOS | Backend written (uses the system `ps` and `lsof`) but not yet verified on a real Mac, so there are no macOS release downloads yet |
 | Windows | Use WSL2; native support is not planned yet |
 
 ## Build from source
@@ -111,3 +111,12 @@ clients/python, clients/go   heartbeat clients
 ```
 
 `go test -race ./...` runs every test, including an end-to-end test against the real `/proc`. That test starts a fake agent with an MCP child, attaches a transcript, prices it, then pauses, resumes and kills the process tree.
+
+## macOS notes
+
+The macOS backend reads processes with the system `ps` and `lsof` (no cgo, no extra dependencies), so it is a little heavier than Linux's `/proc` and has known limits:
+
+- No tmux **Focus** button, and no `CLAUDE_CONFIG_DIR` / `CODEX_HOME` overrides (the default `~/.claude` and `~/.codex` are used): macOS gives no cheap way to read another process's environment.
+- Command lines are reconstructed from `ps` output, so an agent started from a path containing spaces may be misclassified.
+- Pause, stop and kill verify the process identity and then signal it. Linux uses a pidfd to make that atomic; macOS has none, so a PID reused within the same instant could in theory be signalled.
+- Connections to model APIs are found with one `lsof` call per scan, which costs more CPU than reading `/proc/net/tcp`.
