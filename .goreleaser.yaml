@@ -37,3 +37,52 @@ changelog:
   sort: asc
   filters:
     exclude: ["^docs:", "^test:", "^chore:"]
+
+release:
+  # -rc, -beta and similar tags become GitHub pre-releases, so /releases/latest (and the
+  # installers' default) keeps pointing at the newest stable release.
+  prerelease: auto
+  # The commit changelog follows this header.
+  header: |
+    {{ if .Prerelease }}> **Release candidate.** Please try it and report problems; it is not marked as the latest release.
+
+    {{ end }}A local control center for AI agents: one dashboard for the coding agents, MCP servers and platform agents running on your machine, with live status, tokens, cost and controls.
+
+    ### What's in it
+    - **Live dashboard:** finds Claude Code, Codex CLI, Gemini CLI, Aider, OpenCode, Goose and other agent CLIs, plus MCP servers nested under the agent that started them. Shows status (active, waiting for you, idle, paused), CPU, memory, tokens and cost, with sparklines, search, filters, keyboard shortcuts, light and dark themes, and a collapsible activity tray.
+    - **Controls:** pause, resume, terminate or kill an agent and its process tree, and focus its tmux pane on Linux. A process is only signalled if its recorded start time still matches, so a reused PID is never hit.
+    - **Usage over time:** the Usage tab (`u`) charts tokens and cost per day, week or month, stacked by model, rebuilt from your existing Claude Code and Codex transcripts. No database, and it works retroactively.
+    - **Platform agents:** report your own agents with the included Python and Go clients (`POST /api/v1/report`).
+    - **No build step:** one static binary with the dashboard embedded.
+    - **Security:** loopback only, a bearer token on every API route, a Host check against DNS rebinding, and a strict CSP. Agent text is never inserted as HTML.
+
+    ### Platforms
+    | Platform | Status |
+    |---|---|
+    | Linux (amd64, arm64) | Full support |
+    | macOS (Intel, Apple Silicon) | Supported, using the system `ps` and `lsof`. No tmux focus, and `CLAUDE_CONFIG_DIR` / `CODEX_HOME` overrides are not detected because a process environment is not readable |
+    | Windows (amd64, arm64) | **Dashboard and report API only.** No process discovery or controls yet; agents that report to the API still appear. Use WSL2 for full Linux behaviour inside WSL. Least tested of the three |
+
+    ### Install
+    ```sh
+    # Linux / macOS
+    curl -fsSL https://raw.githubusercontent.com/ntkumar/agentctl/main/install.sh | sh -s -- --version {{ .Tag }}
+    agentctl            # prints the dashboard URL
+    ```
+    Add `--service` to also run it at login (a systemd user service on Linux, a launchd agent on macOS).
+
+    ```powershell
+    # Windows (PowerShell, no admin needed)
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ntkumar/agentctl/main/install.ps1))) -Version {{ .Tag }}
+    ```
+    Or download an archive below and check it against `checksums.txt` (SHA-256).
+
+    ### Known limitations
+    - **The binaries are not code-signed or notarized.** The installers are not affected. If you download an archive in a browser, macOS quarantines it (`xattr -d com.apple.quarantine ./agentctl`) and Windows SmartScreen may warn.
+    - **Codex has no default prices.** Its tokens are counted, but cost shows `n/a` until you add prices to your config.
+    - **Usage history** covers transcript-backed agents only (Claude Code, Codex) and only what is still on disk. Run as a service, it will not see a `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set in your shell.
+    - **Prices** are Anthropic list prices (standard rates) and can be overridden in config.
+    - **Session matching and status are heuristics.** Two agents in the same directory can be swapped, and network detection cannot see containerised agents or traffic through an HTTP proxy.
+
+    ### Feedback
+    Please open an issue with your OS and version and what `agentctl` showed.
