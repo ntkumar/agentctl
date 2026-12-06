@@ -43,4 +43,7 @@ jobs:
             done
           done
       - name: installer syntax
-        run: sh -n install.sh
+        run: |
+          sh -n install.sh
+          pwsh -NoProfile -Command '$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("install.ps1",[ref]$t,[ref]$e); if($e.Count){$e;exit 1}'
+        # pwsh is preinstalled on all three GitHub runner images

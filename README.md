@@ -28,6 +28,14 @@ Add `-s -- --service` after `sh` to also run it at login: a systemd user service
 | macOS | Backend written (uses the system `ps` and `lsof`) but not yet verified on a real Mac, so there are no macOS release downloads yet |
 | Windows | Dashboard and report API run natively (no process discovery or controls yet; see below). Use WSL2 for full Linux behaviour inside WSL. No Windows downloads yet |
 
+On Windows, run this in PowerShell (no admin rights needed; it installs to `%LOCALAPPDATA%\Programs\agentctl` and adds it to your user PATH):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ntkumar/agentctl/main/install.ps1)))
+```
+
+Options go after the closing parenthesis: `-Service` starts it at every logon (a per-user scheduled task), `-Version v0.1.0` pins a release, `-InstallDir`, `-NoPath`, and `-Uninstall` removes it again (your config and token are kept). The binaries are not code-signed.
+
 ## Build from source
 
 ```sh
