@@ -1,0 +1,59 @@
+// Package sysproc is the platform seam: everything agentctl needs to know
+// about running processes, open files and sockets comes through Source, so the
+// monitor is independent of /proc (Linux) versus ps/lsof (macOS).
+//
+// The calls are shaped by cost. Scan is cheap and covers every process. The
+// per-pid calls (Cwd, OpenFiles, Environ) are only made for processes already
+// recognised as agents, because on macOS each one is a subprocess. LLMConns is
+// one call per tick.
+package sysproc
+
+import (
+	"fmt"
+	"runtime"
+	"time"
+
+	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/procfs"
+)
+
+// Source provides process information for one platform.
+type Source interface {
+	// BootTime is the epoch that Proc.StartTicks counts from (in 1/100 s).
+	// Platforms without a boot-relative start time return the Unix epoch and
+	// report StartTicks as unix-seconds*100.
+	BootTime() (time.Time, error)
+
+	// Scan returns every visible process. Fields a platform cannot supply
+	// cheaply (Cwd, Exe) may be empty; see Cwd.
+	Scan() (map[int]*procfs.Proc, error)
+
+	// StartTicks re-reads one process's start identity, to guard against PID
+	// reuse immediately before signalling it.
+	StartTicks(pid int) (uint64, error)
+
+	// Cwd returns the working directory, or "" if unknown.
+	Cwd(pid int) string
+
+	// OpenFiles returns the targets of the process's open files above stderr.
+	// Used to tie a process to the transcript it has open.
+	OpenFiles(pid int) []string
+
+	// Environ returns the environment, or nil if it cannot be read. Only a few
+	// keys are consumed (TMUX, TMUX_PANE, CLAUDE_CONFIG_DIR, CODEX_HOME).
+	Environ(pid int) map[string]string
+
+	// LLMConns returns the connections to model endpoints that w recognises,
+	// keyed by owning pid. A non-nil error is a warning; any returned map is
+	// still valid. inspectable reports whether a process may be examined.
+	LLMConns(w *netwatch.Watcher, procs map[int]*procfs.Proc, inspectable func(*procfs.Proc) bool) (map[int][]netwatch.Conn, error)
+}
+
+// New returns the Source for the running OS. procRoot is only used on Linux.
+func New(procRoot string) (Source, error) {
+	switch runtime.GOOS {
+	case "linux":
+		return NewLinux(procRoot), nil
+	}
+	return nil, fmt.Errorf("unsupported OS %q: agentctl currently supports Linux", runtime.GOOS)
+}

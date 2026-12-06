@@ -16,7 +16,7 @@ For each agent you get status (active, waiting for input, tool pending, paused, 
 No Go toolchain needed. The installer downloads a prebuilt release, verifies its SHA-256 checksum and puts one static binary in `~/.local/bin`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kumaran/agentctl/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ntkumar/agentctl/main/install.sh | sh
 agentctl                   # prints the dashboard URL
 ```
 

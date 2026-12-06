@@ -7,13 +7,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/classify"
-	"github.com/kumaran/agentctl/internal/pricing"
-	"github.com/kumaran/agentctl/internal/procfs"
+	"github.com/ntkumar/agentctl/internal/classify"
+	"github.com/ntkumar/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/sysproc"
 )
 
 func copyBin(t *testing.T, src, dst string) {
@@ -51,10 +53,28 @@ func find(st *State, pred func(Agent) bool) *Agent {
 	return nil
 }
 
+// procState reads one process's scheduler state through the platform layer,
+// so the same test runs against /proc on Linux and ps on macOS.
+func procState(t *testing.T, pid int) (state byte, ok bool) {
+	t.Helper()
+	src, err := sysproc.New("/proc")
+	if err != nil {
+		t.Skip(err)
+	}
+	procs, err := src.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := procs[pid]; p != nil {
+		return p.State, true
+	}
+	return 0, false
+}
+
 func waitState(t *testing.T, pid int, want byte) {
 	t.Helper()
 	for i := 0; i < 100; i++ {
-		if p, err := procfs.Read("/proc", pid); err == nil && p.State == want {
+		if st, ok := procState(t, pid); ok && st == want {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -80,7 +100,7 @@ func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 
 	cwd, _ := filepath.EvalSymlinks(work)
-	projDir := filepath.Join(home, ".claude", "projects", strings.NewReplacer("/", "-", ".", "-", "_", "-").Replace(cwd))
+	projDir := filepath.Join(home, ".claude", "projects", regexp.MustCompile(`[^a-zA-Z0-9]`).ReplaceAllString(cwd, "-"))
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +122,8 @@ func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
 	if agent == nil {
 		t.Fatalf("agent pid %d not found in %+v", cmd.Process.Pid, st.Agents)
 	}
-	if agent.Kind != KindAgent || agent.Name != "E2E Agent" || agent.TmuxPane != "%7" || agent.Procs < 2 {
+	// macOS cannot read a process environment, so there is no tmux pane there.
+	if agent.Kind != KindAgent || agent.Name != "E2E Agent" || (runtime.GOOS == "linux" && agent.TmuxPane != "%7") || agent.Procs < 2 {
 		t.Fatalf("agent fields: %+v", agent)
 	}
 	if agent.Session == nil || agent.Session.ID != sid || agent.Usage.Output != 100 {
@@ -171,7 +192,7 @@ func TestStalePIDIsNotSignalled(t *testing.T) {
 	if err := m.Control("p:x", ActKill, false); err == nil {
 		t.Fatal("expected stale-identity error")
 	}
-	if p, err := procfs.Read("/proc", cmd.Process.Pid); err != nil || p.State == 'Z' {
+	if st, ok := procState(t, cmd.Process.Pid); !ok || st == 'Z' {
 		t.Fatal("process was signalled despite identity mismatch")
 	}
 }
@@ -217,5 +238,20 @@ func TestRedactArgs(t *testing.T) {
 		if got := RedactArgs(strings.Fields(in)); got != want {
 			t.Errorf("RedactArgs(%q)=%q want %q", in, got, want)
 		}
+	}
+}
+
+// With a platform whose start identity is unix-seconds*100 (macOS, boot time =
+// the epoch), the start time must still come out right: a naive
+// ticks*time.Second overflows int64 and yields a date in 1968.
+func TestStartTimeDoesNotOverflow(t *testing.T) {
+	m, _ := newTestMonitor(t, t.TempDir())
+	m.bootTime = time.Unix(0, 0)
+	want := time.Date(2026, 12, 6, 18, 2, 11, 0, time.UTC)
+	if got := m.startTime(uint64(want.Unix()) * 100); !got.Equal(want) {
+		t.Fatalf("startTime = %v, want %v", got, want)
+	}
+	if got := m.startTime(150); !got.Equal(time.Unix(1, 500_000_000)) {
+		t.Fatalf("sub-second remainder lost: %v", got)
 	}
 }

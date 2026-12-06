@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/classify"
-	"github.com/kumaran/agentctl/internal/netwatch"
-	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/classify"
+	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/pricing"
 )
 
 // Duration unmarshals from Go duration strings ("2s", "10m").

@@ -30,8 +30,9 @@ type Proc struct {
 	PGID       int
 	SID        int
 	Comm       string
-	State      byte // R, S, D, T, t, Z, I ...
-	TTYNr      int
+	State      byte   // R, S, D, T, t, Z, I ...
+	TTYNr      int    // raw tty_nr (Linux only)
+	TTY        string // device path such as /dev/pts/3, empty if none
 	UTime      uint64 // ticks
 	STime      uint64 // ticks
 	StartTicks uint64 // ticks since boot; with PID, a stable process identity
@@ -100,6 +101,7 @@ func Read(root string, pid int) (*Proc, error) {
 	if b, err := os.ReadFile(filepath.Join(dir, "cmdline")); err == nil {
 		p.Cmdline = splitNul(b)
 	}
+	p.TTY = TTYName(p.TTYNr)
 	p.Exe, _ = os.Readlink(filepath.Join(dir, "exe"))
 	p.Cwd, _ = os.Readlink(filepath.Join(dir, "cwd"))
 	return p, nil

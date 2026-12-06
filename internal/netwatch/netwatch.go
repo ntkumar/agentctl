@@ -207,8 +207,36 @@ func (w *Watcher) RunResolver(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// SetResolvedForTest replaces the resolved endpoint table, so tests need no DNS.
+func (w *Watcher) SetResolvedForTest(m map[netip.Addr]Endpoint) {
+	w.mu.Lock()
+	w.ipToHost = m
+	w.mu.Unlock()
+}
+
 // Snapshot is the set of LLM-bound sockets, keyed by inode, for one pass.
 type Snapshot map[uint64]Conn
+
+// Match reports whether a connection goes to a known LLM endpoint or a local
+// model server, and describes it if so. It is the platform-independent core:
+// Linux feeds it sockets from /proc/net/tcp, macOS from lsof.
+func (w *Watcher) Match(local, remote netip.AddrPort) (Conn, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	c := Conn{Local: local.String(), Remote: remote.String()}
+	if ep, ok := w.ipToHost[remote.Addr()]; ok {
+		c.Host, c.Confidence = ep.Host, "high"
+		if ep.Shared {
+			c.Confidence = "possible"
+		}
+		return c, true
+	}
+	if name, ok := w.localPorts[int(remote.Port())]; ok && remote.Addr().IsLoopback() {
+		c.Host, c.Confidence = name, "high"
+		return c, true
+	}
+	return Conn{}, false
+}
 
 // Collect reads TCP tables once and keeps only LLM-bound sockets.
 func (w *Watcher) Collect() (Snapshot, error) {
@@ -216,24 +244,12 @@ func (w *Watcher) Collect() (Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	w.mu.RLock()
-	defer w.mu.RUnlock()
 	out := make(Snapshot)
 	for ino, e := range tcp {
-		c := Conn{Local: e.local.String(), Remote: e.remote.String(), inode: ino}
-		if ep, ok := w.ipToHost[e.remote.Addr()]; ok {
-			c.Host = ep.Host
-			c.Confidence = "high"
-			if ep.Shared {
-				c.Confidence = "possible"
-			}
-		} else if name, ok := w.localPorts[int(e.remote.Port())]; ok && e.remote.Addr().IsLoopback() {
-			c.Host = name
-			c.Confidence = "high"
-		} else {
-			continue
+		if c, ok := w.Match(e.local, e.remote); ok {
+			c.inode = ino
+			out[ino] = c
 		}
-		out[ino] = c
 	}
 	return out, nil
 }

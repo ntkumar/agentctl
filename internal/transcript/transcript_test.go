@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/pricing"
 )
 
 func write(t *testing.T, path string, lines ...string) {

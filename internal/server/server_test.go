@@ -13,9 +13,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/classify"
-	"github.com/kumaran/agentctl/internal/monitor"
-	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/classify"
+	"github.com/ntkumar/agentctl/internal/monitor"
+	"github.com/ntkumar/agentctl/internal/pricing"
 )
 
 const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

@@ -20,12 +20,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/classify"
-	"github.com/kumaran/agentctl/internal/config"
-	"github.com/kumaran/agentctl/internal/monitor"
-	"github.com/kumaran/agentctl/internal/netwatch"
-	"github.com/kumaran/agentctl/internal/pricing"
-	"github.com/kumaran/agentctl/internal/server"
+	"github.com/ntkumar/agentctl/internal/classify"
+	"github.com/ntkumar/agentctl/internal/config"
+	"github.com/ntkumar/agentctl/internal/monitor"
+	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/server"
 )
 
 //go:embed web
@@ -57,7 +57,7 @@ func run(args []string) error {
 	cfgPath := fsys.String("config", filepath.Join(dir, "config.json"), "config file")
 	tokenPath := fsys.String("token-file", filepath.Join(dir, "token"), "API token file (created 0600 if missing)")
 	addr := fsys.String("addr", "", "listen address (default from config, 127.0.0.1:7777)")
-	procRoot := fsys.String("proc", "/proc", "procfs mount")
+	procRoot := fsys.String("proc", "/proc", "procfs mount (Linux only)")
 	noNet := fsys.Bool("no-net", false, "disable network-based LLM detection")
 	verbose := fsys.Bool("v", false, "debug logging")
 	if err := fsys.Parse(args); err != nil {

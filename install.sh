@@ -2,18 +2,18 @@
 # agentctl installer: downloads a prebuilt release, verifies its checksum and
 # installs the binary. No Go toolchain needed.
 #
-#   curl -fsSL https://raw.githubusercontent.com/kumaran/agentctl/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ntkumar/agentctl/main/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- --service     # also run it at login (systemd user unit)
 #
 # Options (or environment variables):
 #   --version vX.Y.Z   AGENTCTL_VERSION        release tag to install (default: latest)
 #   --dir DIR          AGENTCTL_INSTALL_DIR    install directory (default: ~/.local/bin)
 #   --service                                  install and start a systemd user service (Linux)
-#   AGENTCTL_REPO            GitHub owner/name  (default: kumaran/agentctl)
+#   AGENTCTL_REPO            GitHub owner/name  (default: ntkumar/agentctl)
 #   AGENTCTL_DOWNLOAD_BASE   release base URL   (default: https://github.com/$AGENTCTL_REPO/releases)
 set -eu
 
-REPO="${AGENTCTL_REPO:-kumaran/agentctl}"
+REPO="${AGENTCTL_REPO:-ntkumar/agentctl}"
 VERSION="${AGENTCTL_VERSION:-latest}"
 BIN_DIR="${AGENTCTL_INSTALL_DIR:-$HOME/.local/bin}"
 BASE="${AGENTCTL_DOWNLOAD_BASE:-https://github.com/$REPO/releases}"

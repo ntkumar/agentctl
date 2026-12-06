@@ -11,24 +11,35 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/procfs"
+	"github.com/ntkumar/agentctl/internal/procfs"
 )
 
 // ErrStale means the PID now belongs to a different process.
 var ErrStale = errors.New("process identity changed (pid reused or exited)")
 
+// Procs is the slice of the platform layer that signalling needs.
+type Procs interface {
+	Scan() (map[int]*procfs.Proc, error)
+	StartTicks(pid int) (uint64, error)
+}
+
 // signalOne signals pid only if it is still the process that started at
-// startTicks. Since Go 1.23, os.FindProcess holds a pidfd on Linux >= 5.3 and
+// startTicks.
+//
+// On Linux, since Go 1.23, os.FindProcess holds a pidfd (kernel >= 5.3) and
 // Process.Signal uses pidfd_send_signal, so the identity check below cannot
 // race with PID reuse: once the pidfd is open, the number cannot be recycled
 // to a process the fd does not refer to.
-func signalOne(procRoot string, pid int, startTicks uint64, sig syscall.Signal) error {
+//
+// On macOS there is no pidfd: this is check-then-kill(2). The window between
+// the check and the signal is microseconds, but it is not zero.
+func signalOne(src Procs, pid int, startTicks uint64, sig syscall.Signal) error {
 	p, err := os.FindProcess(pid)
 	if err != nil {
 		return err
 	}
 	defer p.Release()
-	st, err := procfs.StartTicksOf(procRoot, pid)
+	st, err := src.StartTicks(pid)
 	if err != nil || st != startTicks {
 		return ErrStale
 	}
@@ -45,14 +56,14 @@ func signalOne(procRoot string, pid int, startTicks uint64, sig syscall.Signal) 
 // every current descendant. Order matters: for SIGSTOP/SIGTERM/SIGKILL the
 // parent goes first so it cannot respawn children mid-walk; for SIGCONT
 // (reverse=true) children resume before the parent that waits on them.
-func SignalTree(procRoot string, root int, rootStart uint64, sig syscall.Signal, tree, reverse bool) error {
+func SignalTree(src Procs, root int, rootStart uint64, sig syscall.Signal, tree, reverse bool) error {
 	type target struct {
 		pid   int
 		start uint64
 	}
 	targets := []target{{root, rootStart}}
 	if tree {
-		procs, err := procfs.Scan(procRoot)
+		procs, err := src.Scan()
 		if err != nil {
 			return err
 		}
@@ -79,7 +90,7 @@ func SignalTree(procRoot string, root int, rootStart uint64, sig syscall.Signal,
 	}
 	var errs []error
 	for _, t := range targets {
-		err := signalOne(procRoot, t.pid, t.start, sig)
+		err := signalOne(src, t.pid, t.start, sig)
 		switch {
 		case err == nil:
 		case t.pid == root:

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/kumaran/agentctl/clients/go/agentctl"
+	"github.com/ntkumar/agentctl/clients/go/agentctl"
 )
 
 func main() {

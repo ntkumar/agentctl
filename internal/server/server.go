@@ -27,7 +27,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/monitor"
+	"github.com/ntkumar/agentctl/internal/monitor"
 )
 
 // Server wires HTTP handlers to the monitor.

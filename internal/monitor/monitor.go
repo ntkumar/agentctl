@@ -14,12 +14,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/classify"
-	"github.com/kumaran/agentctl/internal/control"
-	"github.com/kumaran/agentctl/internal/netwatch"
-	"github.com/kumaran/agentctl/internal/pricing"
-	"github.com/kumaran/agentctl/internal/procfs"
-	"github.com/kumaran/agentctl/internal/transcript"
+	"github.com/ntkumar/agentctl/internal/classify"
+	"github.com/ntkumar/agentctl/internal/control"
+	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/procfs"
+	"github.com/ntkumar/agentctl/internal/sysproc"
+	"github.com/ntkumar/agentctl/internal/transcript"
 )
 
 // Agent kinds.
@@ -106,7 +107,8 @@ type State struct {
 
 // Options configures a Monitor.
 type Options struct {
-	ProcRoot        string
+	ProcRoot        string         // Linux procfs mount; ignored elsewhere
+	Sys             sysproc.Source // nil selects the source for the running OS
 	Home            string
 	Interval        time.Duration
 	Classifier      *classify.Classifier
@@ -128,12 +130,14 @@ type tracked struct {
 	tailer     *transcript.Tailer
 	sidPending bool // session id known from fds but file not written yet
 	seenConns  map[string]bool
+	cwdTried   bool // Cwd comes from a lazy per-pid lookup on some platforms
 	lastSeen   time.Time
 }
 
 // Monitor owns all discovery state. Exported methods are goroutine-safe.
 type Monitor struct {
 	o        Options
+	sys      sysproc.Source
 	selfPID  int
 	uid      uint32
 	bootTime time.Time
@@ -159,7 +163,14 @@ func New(o Options) (*Monitor, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	bt, err := procfs.BootTime(o.ProcRoot)
+	if o.Sys == nil {
+		s, err := sysproc.New(o.ProcRoot)
+		if err != nil {
+			return nil, err
+		}
+		o.Sys = s
+	}
+	bt, err := o.Sys.BootTime()
 	if err != nil {
 		return nil, fmt.Errorf("monitor: boot time: %w", err)
 	}
@@ -168,7 +179,7 @@ func New(o Options) (*Monitor, error) {
 		ig[c] = true
 	}
 	return &Monitor{
-		o: o, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
+		o: o, sys: o.Sys, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
 		codexIdx: transcript.NewCodexIndex(), kick: make(chan struct{}, 1),
 		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{},
 	}, nil
@@ -201,7 +212,9 @@ func (m *Monitor) Kick() {
 func (m *Monitor) canInspect(p *procfs.Proc) bool { return m.uid == 0 || p.UID == m.uid }
 
 func (m *Monitor) startTime(ticks uint64) time.Time {
-	return m.bootTime.Add(time.Duration(ticks) * time.Second / procfs.ClockTicks)
+	// Split into whole seconds and a remainder: ticks*time.Second alone overflows
+	// int64 when ticks is unix-seconds*100, as on macOS.
+	return m.bootTime.Add(time.Duration(ticks/procfs.ClockTicks)*time.Second + time.Duration(ticks%procfs.ClockTicks)*time.Second/procfs.ClockTicks)
 }
 
 func (m *Monitor) emit(t *tracked, typ, summary string, at time.Time, sub bool) {
@@ -214,7 +227,7 @@ func (m *Monitor) Tick(now time.Time) {
 	defer m.mu.Unlock()
 	m.warnings = m.warnings[:0]
 
-	procs, err := procfs.Scan(m.o.ProcRoot)
+	procs, err := m.sys.Scan()
 	if err != nil {
 		m.warnings = append(m.warnings, "proc scan failed: "+err.Error())
 		m.o.Hub.PublishState(m.snapshotLocked(now))
@@ -293,39 +306,25 @@ func (m *Monitor) Tick(now time.Time) {
 	}
 
 	// 2. Network attribution.
-	fdCache := map[int][]procfs.FD{}
-	fds := func(pid int) []procfs.FD {
-		if v, ok := fdCache[pid]; ok {
-			return v
-		}
-		v := procfs.FDTargets(m.o.ProcRoot, pid)
-		fdCache[pid] = v
-		return v
-	}
 	connsByPID := map[int][]netwatch.Conn{}
 	reportConns := map[*tracked][]netwatch.Conn{}
 	if m.o.Net != nil {
-		snap, err := m.o.Net.Collect()
+		conns, err := m.sys.LLMConns(m.o.Net, procs, m.canInspect)
 		if err != nil {
 			m.warnings = append(m.warnings, "network scan failed: "+err.Error())
 		}
-		if len(snap) > 0 { // only walk fds when some LLM socket exists at all
-			for pid, p := range procs {
-				if !m.canInspect(p) || pid == m.selfPID {
-					continue
-				}
-				cs := snap.ForInodes(procfs.SocketInodes(fds(pid)))
-				if len(cs) == 0 {
-					continue
-				}
-				if owner := nearest(pid, classify.KindAgent, classify.KindMCP); owner != 0 {
-					connsByPID[owner] = append(connsByPID[owner], cs...)
-				} else if rt := nearestReport(pid); rt != nil {
-					reportConns[rt] = append(reportConns[rt], cs...)
-				} else if !m.ignore[p.Comm] {
-					classified[pid] = &classify.Result{Kind: KindLLM, Name: p.Comm}
-					connsByPID[pid] = append(connsByPID[pid], cs...)
-				}
+		for pid, cs := range conns {
+			p := procs[pid]
+			if p == nil || pid == m.selfPID {
+				continue
+			}
+			if owner := nearest(pid, classify.KindAgent, classify.KindMCP); owner != 0 {
+				connsByPID[owner] = append(connsByPID[owner], cs...)
+			} else if rt := nearestReport(pid); rt != nil {
+				reportConns[rt] = append(reportConns[rt], cs...)
+			} else if !m.ignore[p.Comm] {
+				classified[pid] = &classify.Result{Kind: KindLLM, Name: p.Comm}
+				connsByPID[pid] = append(connsByPID[pid], cs...)
 			}
 		}
 	}
@@ -346,12 +345,12 @@ func (m *Monitor) Tick(now time.Time) {
 		if t == nil {
 			t = &tracked{startTicks: p.StartTicks, argv: p.Cmdline, tsKind: r.Transcript, seenConns: map[string]bool{}}
 			if m.canInspect(p) {
-				t.env = procfs.Environ(m.o.ProcRoot, pid)
+				t.env = m.sys.Environ(pid)
 			}
 			t.a = Agent{
 				ID: id, Source: "process", Kind: r.Kind, Name: r.Name, PID: pid,
 				Cmdline: RedactArgs(p.Cmdline), Exe: p.Exe, Cwd: p.Cwd, User: p.UID,
-				TTY: procfs.TTYName(p.TTYNr), StartedAt: m.startTime(p.StartTicks),
+				TTY: p.TTY, StartedAt: m.startTime(p.StartTicks),
 			}
 			if _, pane, ok := control.TmuxTarget(t.env); ok {
 				t.a.TmuxPane = pane
@@ -362,6 +361,9 @@ func (m *Monitor) Tick(now time.Time) {
 		t.lastSeen = now
 		if p.Cwd != "" {
 			t.a.Cwd = p.Cwd
+		} else if !t.cwdTried && m.canInspect(p) { // platforms where Scan cannot supply it cheaply
+			t.cwdTried = true
+			t.a.Cwd = m.sys.Cwd(pid)
 		}
 		if r.Kind == KindMCP {
 			if owner := nearest(p.PPID, classify.KindAgent); owner != 0 {
@@ -405,7 +407,7 @@ func (m *Monitor) Tick(now time.Time) {
 	m.lastTick = now
 
 	// 4. Transcripts.
-	m.resolveSessions(withTranscripts, fds)
+	m.resolveSessions(withTranscripts)
 	for _, t := range withTranscripts {
 		m.pollTranscript(t, now)
 		if p := procs[t.a.PID]; p != nil {
@@ -563,11 +565,11 @@ func (m *Monitor) setProcStatus(t *tracked, p *procfs.Proc, now time.Time) {
 // resolveSessions ties transcripts to processes: strong matches (open fd,
 // argv) first, then the newest unclaimed file for the same cwd, assigned to
 // the most recently started process first.
-func (m *Monitor) resolveSessions(ts []*tracked, fds func(int) []procfs.FD) {
+func (m *Monitor) resolveSessions(ts []*tracked) {
 	claimed := map[string]bool{}
 	var heur []*tracked
 	for _, t := range ts {
-		path, match, pending := m.strongMatch(t, fds)
+		path, match, pending := m.strongMatch(t)
 		t.sidPending = pending
 		switch {
 		case path != "":
@@ -603,11 +605,11 @@ func (m *Monitor) resolveSessions(ts []*tracked, fds func(int) []procfs.FD) {
 	}
 }
 
-func (m *Monitor) strongMatch(t *tracked, fds func(int) []procfs.FD) (path, match string, pending bool) {
+func (m *Monitor) strongMatch(t *tracked) (path, match string, pending bool) {
 	switch t.tsKind {
 	case "claude":
 		cfg := transcript.ClaudeConfigDir(t.env, m.o.Home)
-		sid, how := transcript.ClaudeSessionFromFDs(procfs.NonStdTargets(fds(t.a.PID))), transcript.MatchFD
+		sid, how := transcript.ClaudeSessionFromFDs(m.sys.OpenFiles(t.a.PID)), transcript.MatchFD
 		if sid == "" {
 			sid, how = transcript.ClaudeSessionFromArgs(t.argv), transcript.MatchArgv
 		}
@@ -619,7 +621,7 @@ func (m *Monitor) strongMatch(t *tracked, fds func(int) []procfs.FD) (path, matc
 		}
 		return "", "", how == transcript.MatchFD
 	case "codex":
-		if p := transcript.CodexFromFDs(procfs.NonStdTargets(fds(t.a.PID))); p != "" {
+		if p := transcript.CodexFromFDs(m.sys.OpenFiles(t.a.PID)); p != "" {
 			return p, transcript.MatchFD, false
 		}
 	}
@@ -751,13 +753,13 @@ func (m *Monitor) Control(id, action string, tree bool) error {
 	var err error
 	switch action {
 	case ActPause:
-		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGSTOP, true, false)
+		err = control.SignalTree(m.sys, pid, start, syscall.SIGSTOP, true, false)
 	case ActResume:
-		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGCONT, true, true)
+		err = control.SignalTree(m.sys, pid, start, syscall.SIGCONT, true, true)
 	case ActTerminate:
-		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGTERM, tree, false)
+		err = control.SignalTree(m.sys, pid, start, syscall.SIGTERM, tree, false)
 	case ActKill:
-		err = control.SignalTree(m.o.ProcRoot, pid, start, syscall.SIGKILL, tree, false)
+		err = control.SignalTree(m.sys, pid, start, syscall.SIGKILL, tree, false)
 	case ActFocus:
 		err = control.FocusTmux(env)
 	default:

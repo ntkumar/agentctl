@@ -7,8 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/kumaran/agentctl/internal/pricing"
-	"github.com/kumaran/agentctl/internal/procfs"
+	"github.com/ntkumar/agentctl/internal/pricing"
 )
 
 // Report is a heartbeat from a self-reporting agent (e.g. a platform worker).
@@ -125,7 +124,7 @@ func (m *Monitor) Ingest(r Report) error {
 	if r.PID != a.PID {
 		a.PID, t.startTicks, a.Controls = 0, 0, nil
 		if r.PID > 0 {
-			if st, err := procfs.StartTicksOf(m.o.ProcRoot, r.PID); err == nil {
+			if st, err := m.sys.StartTicks(r.PID); err == nil {
 				a.PID, t.startTicks = r.PID, st
 				a.StartedAt = m.startTime(st)
 			}

@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/pricing"
 )
 
 // Event is one activity item extracted from a transcript.

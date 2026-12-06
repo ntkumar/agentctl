@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/pricing"
 )
 
 // Claude Code writes one JSON object per line to

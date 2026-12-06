@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kumaran/agentctl/internal/pricing"
+	"github.com/ntkumar/agentctl/internal/pricing"
 )
 
 // Codex CLI writes rollout files to $CODEX_HOME/sessions/YYYY/MM/DD/
