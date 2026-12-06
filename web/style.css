@@ -51,7 +51,8 @@ button, select, input { font: inherit; color: inherit; }
 .auth-card h2 { margin: 0 0 8px; }
 
 /* layout */
-.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; }
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; transition: grid-template-columns .2s ease; }
+.layout.feed-collapsed { grid-template-columns: minmax(0, 1fr) 52px; }
 .board { overflow-y: auto; padding: 20px 24px 40px; }
 .feedpanel { border-left: 1px solid var(--line); background: var(--bg2); display: flex; flex-direction: column; min-height: 0; }
 @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } .feedpanel { display: none; } }
@@ -130,7 +131,16 @@ select { background: var(--card); border: 1px solid var(--line); border-radius: 
 
 /* activity feed */
 .feed-head { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
-.feed-head h3 { margin: 0 0 8px; font-size: 14px; }
+.feed-head h3 { margin: 0; font-size: 14px; }
+.feed-title { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.icon-btn.small { width: 26px; height: 26px; border-radius: 8px; line-height: 1; padding: 0; }
+.badge { min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; text-align: center; line-height: 20px; }
+
+/* collapsed: a slim rail with just the toggle, the title and the unread badge */
+.feedpanel.collapsed .feed-head { border-bottom: 0; padding: 12px 0; height: 100%; display: flex; flex-direction: column; align-items: center; }
+.feedpanel.collapsed .feed-title { flex-direction: column; margin: 0; gap: 12px; }
+.feedpanel.collapsed .feed-title h3 { writing-mode: vertical-rl; letter-spacing: .6px; color: var(--muted); }
+.feedpanel.collapsed .feed-tools, .feedpanel.collapsed .feed { display: none; }
 .feed-tools { display: flex; gap: 6px; flex-wrap: wrap; }
 .feed { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; }
 .feed li { padding: 8px 16px; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 56px 1fr; gap: 2px 8px; cursor: pointer; }

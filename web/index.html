@@ -56,7 +56,11 @@
 
   <aside id="feedPanel" class="feedpanel">
     <div class="feed-head">
-      <h3>Activity</h3>
+      <div class="feed-title">
+        <button id="feedToggle" class="icon-btn small" type="button" aria-expanded="true" aria-controls="feed" title="Collapse activity (a)" aria-label="Collapse activity">»</button>
+        <h3>Activity</h3>
+        <span id="feedBadge" class="badge hidden" title="New events since you collapsed this panel"></span>
+      </div>
       <div class="feed-tools">
         <select id="feedType" aria-label="Event type">
           <option value="">All types</option>
@@ -99,6 +103,7 @@
       <dt><kbd>Enter</kbd></dt><dd>Open the highlighted agent</dd>
       <dt><kbd>p</kbd></dt><dd>Pause or resume the open agent</dd>
       <dt><kbd>Esc</kbd></dt><dd>Close the drawer</dd>
+      <dt><kbd>a</kbd></dt><dd>Collapse or expand the activity panel</dd>
       <dt><kbd>t</kbd></dt><dd>Toggle theme</dd>
     </dl>
     <div class="modal-actions"><button class="btn" type="submit">Close</button></div>

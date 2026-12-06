@@ -14,6 +14,7 @@ const ui = {
   selected: null, cursor: null, order: [],
   feed: [], feedPaused: false, feedScoped: false,
   status: "all", sort: "attention",
+  feedCollapsed: false, unread: 0,
   hist: new Map(),     // agent id -> recent CPU samples
   cards: new Map(),    // agent id -> { sig, el } (avoids re-creating unchanged cards)
 };
@@ -404,12 +405,33 @@ function renderFeed() {
 function pushEvent(e) {
   if (ui.feed.length && e.seq <= ui.feed[ui.feed.length - 1].seq) return; // replay after reconnect
   ui.feed.push(e);
+  if (ui.feedCollapsed) { ui.unread++; renderBadge(); }
   if (ui.feed.length > FEED_MAX) ui.feed.splice(0, ui.feed.length - FEED_MAX);
   if (!ui.feedPaused && feedFilter(e)) {
     const list = $("feed");
     list.prepend(feedItem(e));
     while (list.childElementCount > 400) list.lastElementChild.remove();
   }
+}
+
+function renderBadge() {
+  const b = $("feedBadge");
+  b.textContent = ui.unread > 99 ? "99+" : String(ui.unread);
+  b.classList.toggle("hidden", !(ui.feedCollapsed && ui.unread > 0));
+}
+
+function setFeedCollapsed(on, remember) {
+  ui.feedCollapsed = on;
+  if (!on) ui.unread = 0;
+  $("app").classList.toggle("feed-collapsed", on);
+  $("feedPanel").classList.toggle("collapsed", on);
+  const t = $("feedToggle");
+  t.textContent = on ? "«" : "»";
+  t.setAttribute("aria-expanded", String(!on));
+  t.setAttribute("aria-label", on ? "Expand activity" : "Collapse activity");
+  t.title = on ? "Expand activity (a)" : "Collapse activity (a)";
+  renderBadge();
+  if (remember) { try { localStorage.setItem("agentctl.feedCollapsed", on ? "1" : "0"); } catch (_) { /* ignore */ } }
 }
 
 function setScope(on) {
@@ -482,6 +504,7 @@ function onKey(ev) {
     case "j": moveCursor(1); break;
     case "k": moveCursor(-1); break;
     case "Enter": if (ui.cursor && !ui.selected) select(ui.cursor); break;
+    case "a": setFeedCollapsed(!ui.feedCollapsed, true); break;
     case "t": toggleTheme(); break;
     case "?": $("shortcuts").showModal(); break;
     case "p": {
@@ -525,6 +548,10 @@ async function main() {
     renderFeed();
   });
   $("scrim").addEventListener("click", () => select(null));
+  $("feedToggle").addEventListener("click", () => setFeedCollapsed(!ui.feedCollapsed, true));
+  let saved = null;
+  try { saved = localStorage.getItem("agentctl.feedCollapsed"); } catch (_) { /* ignore */ }
+  setFeedCollapsed(saved === "1", false);
   document.addEventListener("keydown", onKey);
   // Re-render periodically so relative times ("up 5m") stay fresh between states.
   setInterval(() => ui.state && renderBoard(), 15000);
