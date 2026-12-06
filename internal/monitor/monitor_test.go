@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,6 +27,13 @@ func copyBin(t *testing.T, src, dst string) {
 	}
 	if err := os.WriteFile(dst, b, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "darwin" {
+		// A copied system binary keeps a signature that is only valid at its original
+		// path, and Apple Silicon kills it on exec. Re-sign it ad hoc.
+		if out, err := exec.Command("codesign", "--force", "--sign", "-", dst).CombinedOutput(); err != nil {
+			t.Logf("codesign %s: %v: %s", dst, err, out)
+		}
 	}
 }
 
@@ -123,7 +131,18 @@ func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
 
 	agent := find(st, func(a Agent) bool { return a.PID == cmd.Process.Pid })
 	if agent == nil {
-		t.Fatalf("agent pid %d not found in %+v", cmd.Process.Pid, st.Agents)
+		// Say what the platform layer saw, so a failure on a platform we cannot reproduce
+		// locally (macOS CI) is diagnosable from the log.
+		seen := "not listed by Scan"
+		if src, err := sysproc.New("/proc"); err == nil {
+			if procs, err := src.Scan(); err == nil {
+				if p := procs[cmd.Process.Pid]; p != nil {
+					seen = fmt.Sprintf("Scan sees comm=%q state=%c cmdline=%q", p.Comm, p.State, p.Cmdline)
+				}
+			}
+		}
+		alive := cmd.Process.Signal(syscall.Signal(0)) == nil
+		t.Fatalf("agent pid %d not found in %+v (process alive=%v; %s)", cmd.Process.Pid, st.Agents, alive, seen)
 	}
 	// macOS cannot read a process environment, so there is no tmux pane there.
 	if agent.Kind != KindAgent || agent.Name != "E2E Agent" || (runtime.GOOS == "linux" && agent.TmuxPane != "%7") || agent.Procs < 2 {
