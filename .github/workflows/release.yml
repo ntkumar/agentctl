@@ -25,6 +25,15 @@ jobs:
       - uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
-          args: release --clean
+          install-only: true
+      - name: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          if ! goreleaser release --clean 2>&1 | tee release.log; then
+            # Job logs are only readable when signed in; repeat the end of GoReleaser's
+            # output as annotations, which show on the run summary page.
+            tail -n 30 release.log | while IFS= read -r line; do printf '::error::%s\n' "${line//%/%25}"; done
+            exit 1
+          fi
