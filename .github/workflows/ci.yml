@@ -3,6 +3,7 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+  workflow_call: # release.yml runs this matrix first and only publishes if it passes
 
 permissions:
   contents: read

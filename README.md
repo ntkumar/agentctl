@@ -25,8 +25,8 @@ Add `-s -- --service` after `sh` to also run it at login: a systemd user service
 | Platform | Status |
 |---|---|
 | Linux (amd64, arm64) | Supported |
-| macOS | Backend written (uses the system `ps` and `lsof`) but not yet verified on a real Mac, so there are no macOS release downloads yet |
-| Windows | Dashboard and report API run natively (no process discovery or controls yet; see below). Use WSL2 for full Linux behaviour inside WSL. No Windows downloads yet |
+| macOS (Intel, Apple Silicon) | Supported, using the system `ps` and `lsof` (see macOS notes) |
+| Windows (amd64, arm64) | Dashboard and report API run natively; no process discovery or controls yet (see Windows notes). Use WSL2 for full Linux behaviour inside WSL |
 
 On Windows, run this in PowerShell (no admin rights needed; it installs to `%LOCALAPPDATA%\Programs\agentctl` and adds it to your user PATH):
 
@@ -121,6 +121,10 @@ clients/python, clients/go   heartbeat clients
 `go test -race ./...` runs every test, including an end-to-end test against the real `/proc`. That test starts a fake agent with an MCP child, attaches a transcript, prices it, then pauses, resumes and kills the process tree.
 
 ## macOS notes
+
+The macOS and Windows builds are new and have had less real-world use than Linux. If something misbehaves, please open an issue with your macOS version and what `agentctl` showed.
+
+If you download the archive in a browser instead of using the installer, macOS quarantines the binary and refuses to open it because it is not notarized. Clear that with `xattr -d com.apple.quarantine ./agentctl` (the installer script is not affected).
 
 The macOS backend reads processes with the system `ps` and `lsof` (no cgo, no extra dependencies), so it is a little heavier than Linux's `/proc` and has known limits:
 

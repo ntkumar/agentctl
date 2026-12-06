@@ -1,7 +1,8 @@
 # Release build: static, dependency-free binaries (the dashboard is embedded).
-# Run by .github/workflows/release.yml when a v* tag is pushed.
-# macOS targets are added to `goos` once the Darwin process backend exists;
-# until then the binary would compile there but could not read /proc.
+# Run by .github/workflows/release.yml when a v* tag is pushed, and only after
+# the CI matrix (Linux, macOS, Windows) has passed on real runners.
+# Archive names are a contract with install.sh and install.ps1:
+#   agentctl_<version>_<os>_<arch>.tar.gz   (zip on Windows)
 version: 2
 project_name: agentctl
 
@@ -10,7 +11,7 @@ builds:
     main: .
     binary: agentctl
     env: [CGO_ENABLED=0]
-    goos: [linux]
+    goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags: ["-s -w -X main.version={{ .Version }}"]
@@ -18,6 +19,9 @@ builds:
 archives:
   - id: agentctl
     formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     name_template: "agentctl_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
