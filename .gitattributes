@@ -1,0 +1,3 @@
+# Always check out with LF, including on Windows: gofmt -l (a CI gate) flags CRLF files,
+# and the embedded dashboard and shell scripts must not pick up carriage returns.
+* text=auto eol=lf
