@@ -134,3 +134,7 @@ The macOS backend reads processes with the system `ps` and `lsof` (no cgo, no ex
 The Windows build starts the daemon and dashboard and accepts reports from platform agents (`POST /api/v1/report`, with the Python and Go clients), but it does **not** discover processes yet: no coding agents, MCP servers or LLM-calling processes appear, and there are no Pause, Stop or Kill controls. The dashboard says so in a banner. A PID in a report is ignored, since it cannot be verified.
 
 The token lives in `%AppData%\agentctl\token` and the config in `%AppData%\agentctl\config.json`; the clients look there too. Windows has no Unix file modes, so the "token file must be 0600" check is skipped there and the profile directory's ACLs apply. Under WSL2 the Linux build works as on any Linux machine and sees processes inside WSL only.
+
+## License
+
+[MIT](LICENSE)

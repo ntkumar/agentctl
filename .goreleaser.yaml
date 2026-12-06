@@ -20,6 +20,7 @@ archives:
     formats: [tar.gz]
     name_template: "agentctl_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
+      - LICENSE
       - README.md
       - src: deploy/*
         dst: deploy
