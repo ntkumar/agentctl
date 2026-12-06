@@ -33,7 +33,14 @@ jobs:
       - name: test
         run: |
           # -race needs cgo, which the Windows runner may not have
-          if [ "$RUNNER_OS" = Windows ]; then go test ./...; else go test -race ./...; fi
+          flags=-race; [ "$RUNNER_OS" = Windows ] && flags=
+          # shellcheck disable=SC2086
+          if ! go test $flags ./... 2>&1 | tee test.log; then
+            # Repeat the failing lines as annotations so they show up on the run summary page.
+            grep -E -- '^(--- FAIL|FAIL|panic:)|_test\.go:[0-9]+' test.log | head -25 |
+              while IFS= read -r line; do printf '::error::%s\n' "${line//%/%25}"; done
+            exit 1
+          fi
       - name: smoke test
         run: scripts/smoke.sh
       - name: cross-compile
