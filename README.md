@@ -26,7 +26,7 @@ Add `-s -- --service` after `sh` to also run it at login: a systemd user service
 |---|---|
 | Linux (amd64, arm64) | Supported |
 | macOS | Backend written (uses the system `ps` and `lsof`) but not yet verified on a real Mac, so there are no macOS release downloads yet |
-| Windows | Use WSL2; native support is not planned yet |
+| Windows | Dashboard and report API run natively (no process discovery or controls yet; see below). Use WSL2 for full Linux behaviour inside WSL. No Windows downloads yet |
 
 ## Build from source
 
@@ -120,3 +120,9 @@ The macOS backend reads processes with the system `ps` and `lsof` (no cgo, no ex
 - Command lines are reconstructed from `ps` output, so an agent started from a path containing spaces may be misclassified.
 - Pause, stop and kill verify the process identity and then signal it. Linux uses a pidfd to make that atomic; macOS has none, so a PID reused within the same instant could in theory be signalled.
 - Connections to model APIs are found with one `lsof` call per scan, which costs more CPU than reading `/proc/net/tcp`.
+
+## Windows notes
+
+The Windows build starts the daemon and dashboard and accepts reports from platform agents (`POST /api/v1/report`, with the Python and Go clients), but it does **not** discover processes yet: no coding agents, MCP servers or LLM-calling processes appear, and there are no Pause, Stop or Kill controls. The dashboard says so in a banner. A PID in a report is ignored, since it cannot be verified.
+
+The token lives in `%AppData%\agentctl\token` and the config in `%AppData%\agentctl\config.json`; the clients look there too. Windows has no Unix file modes, so the "token file must be 0600" check is skipped there and the profile directory's ACLs apply. Under WSL2 the Linux build works as on any Linux machine and sees processes inside WSL only.

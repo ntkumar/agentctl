@@ -49,6 +49,10 @@ type Source interface {
 	LLMConns(w *netwatch.Watcher, procs map[int]*procfs.Proc, inspectable func(*procfs.Proc) bool) (map[int][]netwatch.Conn, error)
 }
 
+// Noticer is optionally implemented by a Source that has a standing limitation
+// worth showing to the user (for example "no process discovery").
+type Noticer interface{ Notice() string }
+
 // New returns the Source for the running OS. procRoot is only used on Linux.
 func New(procRoot string) (Source, error) {
 	switch runtime.GOOS {
@@ -56,6 +60,8 @@ func New(procRoot string) (Source, error) {
 		return NewLinux(procRoot), nil
 	case "darwin":
 		return NewPS(), nil
+	case "windows":
+		return NewUnsupported("Process discovery and controls are not available on Windows yet. Agents that report to the API still appear, and under WSL2 the Linux build sees everything inside WSL."), nil
 	}
-	return nil, fmt.Errorf("unsupported OS %q: agentctl supports Linux and macOS (on Windows, use WSL2)", runtime.GOOS)
+	return nil, fmt.Errorf("unsupported OS %q: agentctl supports Linux and macOS, plus Windows without process discovery", runtime.GOOS)
 }

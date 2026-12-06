@@ -2,3 +2,5 @@
 .codegraph
 .mcp.json
 dist/
+/agentctl
+/agentctl.exe

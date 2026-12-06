@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -13,12 +14,15 @@ func TestTokenLifecycle(t *testing.T) {
 	if err != nil || len(a) != 64 {
 		t.Fatalf("create: %q %v", a, err)
 	}
+	if b, err := LoadOrCreateToken(p); err != nil || b != a {
+		t.Fatalf("reload: %q %v", b, err)
+	}
+	if runtime.GOOS == "windows" {
+		return // no Unix modes: access is governed by the profile directory's ACLs
+	}
 	fi, _ := os.Stat(p)
 	if fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o", fi.Mode().Perm())
-	}
-	if b, err := LoadOrCreateToken(p); err != nil || b != a {
-		t.Fatalf("reload: %q %v", b, err)
 	}
 	_ = os.Chmod(p, 0o644)
 	if _, err := LoadOrCreateToken(p); err == nil || !strings.Contains(err.Error(), "chmod 600") {

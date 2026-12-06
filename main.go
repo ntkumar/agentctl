@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -103,7 +104,7 @@ func run(args []string) error {
 	defer stop()
 
 	var nw *netwatch.Watcher
-	if !*noNet {
+	if !*noNet && runtime.GOOS != "windows" { // no socket attribution without process discovery
 		ports := netwatch.DefaultLocalPorts()
 		for k, v := range cfg.LocalModelPorts {
 			p, err := strconv.Atoi(k)

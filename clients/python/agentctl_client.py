@@ -37,7 +37,13 @@ _USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens",
 
 
 def _default_token_path() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(Path.home(), ".config")
+    # Same lookup as the daemon: XDG_CONFIG_HOME, else %AppData% on Windows,
+    # else ~/.config.
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if not base and os.name == "nt":
+        base = os.environ.get("APPDATA")
+    if not base:
+        base = os.path.join(Path.home(), ".config")
     return Path(base) / "agentctl" / "token"
 
 

@@ -150,6 +150,7 @@ type Monitor struct {
 	prevCPU  map[string]uint64 // proc key -> ticks
 	lastTick time.Time
 	warnings []string
+	notice   string // standing limitation of this platform, shown with every snapshot
 }
 
 // New validates options and builds a Monitor.
@@ -170,6 +171,10 @@ func New(o Options) (*Monitor, error) {
 		}
 		o.Sys = s
 	}
+	notice := ""
+	if n, ok := o.Sys.(sysproc.Noticer); ok {
+		notice = n.Notice()
+	}
 	bt, err := o.Sys.BootTime()
 	if err != nil {
 		return nil, fmt.Errorf("monitor: boot time: %w", err)
@@ -179,7 +184,7 @@ func New(o Options) (*Monitor, error) {
 		ig[c] = true
 	}
 	return &Monitor{
-		o: o, sys: o.Sys, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
+		o: o, sys: o.Sys, notice: notice, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
 		codexIdx: transcript.NewCodexIndex(), kick: make(chan struct{}, 1),
 		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{},
 	}, nil
@@ -665,6 +670,9 @@ func (m *Monitor) pollTranscript(t *tracked, now time.Time) {
 
 func (m *Monitor) snapshotLocked(now time.Time) *State {
 	st := &State{GeneratedAt: now, Agents: make([]Agent, 0, len(m.tracked))}
+	if m.notice != "" {
+		st.Warnings = append(st.Warnings, m.notice)
+	}
 	st.Warnings = append(st.Warnings, m.warnings...)
 	for _, t := range m.tracked {
 		a := t.a
@@ -753,9 +761,9 @@ func (m *Monitor) Control(id, action string, tree bool) error {
 	var err error
 	switch action {
 	case ActPause:
-		err = control.SignalTree(m.sys, pid, start, syscall.SIGSTOP, true, false)
+		err = control.SignalTree(m.sys, pid, start, sigStop, true, false)
 	case ActResume:
-		err = control.SignalTree(m.sys, pid, start, syscall.SIGCONT, true, true)
+		err = control.SignalTree(m.sys, pid, start, sigCont, true, true)
 	case ActTerminate:
 		err = control.SignalTree(m.sys, pid, start, syscall.SIGTERM, tree, false)
 	case ActKill:

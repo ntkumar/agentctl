@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -86,11 +85,7 @@ func Read(root string, pid int) (*Proc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pid %d: %w", pid, err)
 	}
-	if fi, err := os.Stat(dir); err == nil {
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-			p.UID = st.Uid
-		}
-	}
+	p.UID = dirOwner(dir)
 	if b, err := os.ReadFile(filepath.Join(dir, "statm")); err == nil {
 		if f := strings.Fields(string(b)); len(f) >= 2 {
 			if pages, err := strconv.ParseUint(f[1], 10, 64); err == nil {

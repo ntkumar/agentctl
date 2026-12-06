@@ -87,6 +87,9 @@ func waitState(t *testing.T, pid int, want byte) {
 // uses its own rule and name so that, when the test itself runs under a real
 // Claude Code, Tick's same-name-ancestor dedupe does not drop it.
 func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs process discovery, which Windows does not have yet")
+	}
 	bin, home, work := t.TempDir(), t.TempDir(), t.TempDir()
 	copyBin(t, "/bin/sh", filepath.Join(bin, "e2e-agent"))
 	copyBin(t, "/bin/sleep", filepath.Join(bin, "mcp-server-fetch"))
@@ -181,6 +184,9 @@ func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
 }
 
 func TestStalePIDIsNotSignalled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs process discovery, which Windows does not have yet")
+	}
 	m, _ := newTestMonitor(t, t.TempDir())
 	cmd := exec.Command("/bin/sleep", "30")
 	if err := cmd.Start(); err != nil {
@@ -208,7 +214,7 @@ func TestIngest(t *testing.T) {
 	}
 	m.Tick(time.Now())
 	a := find(hub.Latest(), func(a Agent) bool { return a.ID == "r:claims-1" })
-	if a == nil || a.Kind != KindPlatform || a.Status != StatusWaiting || a.CostUSD != 1 || a.Meta["tenant"] != "acme" || a.PID != os.Getpid() {
+	if a == nil || a.Kind != KindPlatform || a.Status != StatusWaiting || a.CostUSD != 1 || a.Meta["tenant"] != "acme" || (runtime.GOOS != "windows" && a.PID != os.Getpid()) {
 		t.Fatalf("report agent: %+v", a)
 	}
 	if err := m.Ingest(Report{ID: "claims-1", CostUSD: &cost, Done: true}); err != nil {
@@ -253,5 +259,42 @@ func TestStartTimeDoesNotOverflow(t *testing.T) {
 	}
 	if got := m.startTime(150); !got.Equal(time.Unix(1, 500_000_000)) {
 		t.Fatalf("sub-second remainder lost: %v", got)
+	}
+}
+
+// A platform with no process discovery (Windows today): the daemon must still
+// run, tell the user why nothing is discovered, and keep the report API working.
+func TestNoProcessDiscoveryPlatform(t *testing.T) {
+	hub := NewHub(100)
+	m, err := New(Options{
+		Sys: sysproc.NewUnsupported("no process discovery here"), Home: t.TempDir(), Interval: time.Second,
+		Classifier: classify.New(nil), Prices: pricing.NewTable(nil),
+		ExitedRetention: time.Minute, ReportTimeout: time.Minute, Hub: hub,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A declared PID cannot be verified without process access, so it is dropped
+	// rather than trusted (a kill button for an unverified pid would be unsafe).
+	if err := m.Ingest(Report{ID: "svc-1", Name: "Service", Status: "active", PID: os.Getpid(), Model: "claude-haiku-4-5"}); err != nil {
+		t.Fatal(err)
+	}
+	m.Tick(time.Now())
+	st := hub.Latest()
+	if len(st.Warnings) == 0 || st.Warnings[0] != "no process discovery here" {
+		t.Fatalf("limitation not surfaced: %v", st.Warnings)
+	}
+	a := find(st, func(a Agent) bool { return a.ID == "r:svc-1" })
+	if a == nil || a.PID != 0 || len(a.Controls) != 0 {
+		t.Fatalf("report agent must appear with no pid and no controls: %+v", a)
+	}
+	for _, x := range st.Agents {
+		if x.Source == "process" {
+			t.Fatalf("a process-backed agent appeared: %+v", x)
+		}
+	}
+	if err := m.Control("r:svc-1", ActKill, true); err == nil {
+		t.Fatal("control must be refused for an agent with no verified process")
 	}
 }

@@ -11,11 +11,16 @@ jobs:
   test:
     # macOS runs the real ps/lsof backend (TestPSAgainstRealTools) and the
     # end-to-end monitor test: it is the only check of the Darwin process source.
+    # Windows has no process discovery yet; it checks that the daemon builds,
+    # starts, enforces auth and accepts reports (scripts/smoke.sh).
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash # Git Bash on the Windows runner
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -24,10 +29,15 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: go test -race ./...
+      - name: test
+        run: |
+          # -race needs cgo, which the Windows runner may not have
+          if [ "$RUNNER_OS" = Windows ]; then go test ./...; else go test -race ./...; fi
+      - name: smoke test
+        run: scripts/smoke.sh
       - name: cross-compile
         run: |
-          for os in linux darwin; do
+          for os in linux darwin windows; do
             for arch in amd64 arm64; do
               GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -o /dev/null .
             done

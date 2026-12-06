@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +40,7 @@ type Options struct {
 	ID, Name, Model string
 	Meta            map[string]string
 	URL             string        // default $AGENTCTL_URL or http://127.0.0.1:7777
-	Token           string        // default $AGENTCTL_TOKEN or ~/.config/agentctl/token
+	Token           string        // default $AGENTCTL_TOKEN or the daemon's token file (~/.config/agentctl/token, %AppData%\agentctl\token on Windows)
 	Interval        time.Duration // default 10s
 	NoPID           bool          // don't link the report to this process
 	Client          *http.Client
@@ -79,6 +80,13 @@ func NewReporter(o Options) (*Reporter, error) {
 	}
 	if o.Token == "" {
 		dir := os.Getenv("XDG_CONFIG_HOME")
+		if dir == "" && runtime.GOOS == "windows" {
+			d, err := os.UserConfigDir() // %AppData%, where the daemon keeps its token on Windows
+			if err != nil {
+				return nil, err
+			}
+			dir = d
+		}
 		if dir == "" {
 			h, err := os.UserHomeDir()
 			if err != nil {

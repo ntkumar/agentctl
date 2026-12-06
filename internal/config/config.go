@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -77,10 +78,18 @@ func Defaults() Config {
 	}
 }
 
-// Dir returns $XDG_CONFIG_HOME/agentctl or ~/.config/agentctl.
+// Dir returns $XDG_CONFIG_HOME/agentctl or ~/.config/agentctl, or
+// %AppData%/agentctl on Windows.
 func Dir() (string, error) {
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
 		return filepath.Join(x, "agentctl"), nil
+	}
+	if runtime.GOOS == "windows" {
+		d, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(d, "agentctl"), nil
 	}
 	h, err := os.UserHomeDir()
 	if err != nil {
@@ -123,7 +132,9 @@ func LoadOrCreateToken(path string) (string, error) {
 	fi, err := os.Stat(path)
 	switch {
 	case err == nil:
-		if fi.Mode().Perm()&0o077 != 0 {
+		// Windows has no Unix modes (files report 0666); access there is governed
+		// by the ACLs of the user profile directory the token lives in.
+		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
 			return "", fmt.Errorf("%s has mode %o; run: chmod 600 %s", path, fi.Mode().Perm(), path)
 		}
 		b, err := os.ReadFile(path)
