@@ -11,7 +11,24 @@ A local control center for every AI agent running on your machine. One static Go
 
 For each agent you get status (active, waiting for input, tool pending, paused, idle), CPU and RSS for the whole process tree, model, tokens and cost, a live activity feed (prompts, tool calls with their arguments, errors, new model connections), and controls: **Pause** (SIGSTOP the tree), **Resume**, **Stop** (SIGTERM), **Kill** (SIGKILL the tree) and **Focus** (switch tmux to the agent's pane).
 
-## Run
+## Install
+
+No Go toolchain needed. The installer downloads a prebuilt release, verifies its SHA-256 checksum and puts one static binary in `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kumaran/agentctl/main/install.sh | sh
+agentctl                   # prints the dashboard URL
+```
+
+Add `-s -- --service` after `sh` to also run it at login as a systemd user service (Linux). `--version vX.Y.Z` pins a release and `--dir DIR` changes the install directory. You can also download an archive from the GitHub Releases page by hand.
+
+| Platform | Status |
+|---|---|
+| Linux (amd64, arm64) | Supported |
+| macOS | Planned (needs a non-`/proc` process backend) |
+| Windows | Use WSL2; native support is not planned yet |
+
+## Build from source
 
 ```sh
 go build -ldflags "-X main.version=0.1.0" -o agentctl .   # Go >= 1.23
