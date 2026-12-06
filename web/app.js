@@ -426,7 +426,6 @@ function setFeedCollapsed(on, remember) {
   $("app").classList.toggle("feed-collapsed", on);
   $("feedPanel").classList.toggle("collapsed", on);
   const t = $("feedToggle");
-  t.textContent = on ? "«" : "»";
   t.setAttribute("aria-expanded", String(!on));
   t.setAttribute("aria-label", on ? "Expand activity" : "Collapse activity");
   t.title = on ? "Expand activity (a)" : "Collapse activity (a)";
@@ -551,7 +550,14 @@ async function main() {
   $("feedToggle").addEventListener("click", () => setFeedCollapsed(!ui.feedCollapsed, true));
   let saved = null;
   try { saved = localStorage.getItem("agentctl.feedCollapsed"); } catch (_) { /* ignore */ }
-  setFeedCollapsed(saved === "1", false);
+  // Narrow windows start with the tray collapsed to its rail; an explicit choice always wins.
+  setFeedCollapsed(saved === null ? matchMedia("(max-width: 1100px)").matches : saved === "1", false);
+  // The whole collapsed rail is a click target, not just the small button. Clicks on the
+  // button itself are excluded: it has already toggled, and this handler runs after it
+  // on the same event, so it would undo a collapse.
+  $("feedPanel").addEventListener("click", (ev) => {
+    if (ui.feedCollapsed && ev.target.closest(".feed-head") && !ev.target.closest("#feedToggle")) setFeedCollapsed(false, true);
+  });
   document.addEventListener("keydown", onKey);
   // Re-render periodically so relative times ("up 5m") stay fresh between states.
   setInterval(() => ui.state && renderBoard(), 15000);
