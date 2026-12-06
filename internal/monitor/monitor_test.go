@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"log/slog"
@@ -99,12 +100,16 @@ func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
 		t.Skip("needs process discovery, which Windows does not have yet")
 	}
 	bin, home, work := t.TempDir(), t.TempDir(), t.TempDir()
+	// Both fakes are copies of sh. Copying sleep is not an option: on current Ubuntu it is a
+	// multi-call coreutils binary that refuses to run under another name.
 	copyBin(t, "/bin/sh", filepath.Join(bin, "e2e-agent"))
-	copyBin(t, "/bin/sleep", filepath.Join(bin, "mcp-server-fetch"))
+	copyBin(t, "/bin/sh", filepath.Join(bin, "mcp-server-fetch"))
 
-	cmd := exec.Command(filepath.Join(bin, "e2e-agent"), "-c", filepath.Join(bin, "mcp-server-fetch")+" 300 & wait")
+	cmd := exec.Command(filepath.Join(bin, "e2e-agent"), "-c", filepath.Join(bin, "mcp-server-fetch")+" -c 'sleep 300 & wait' & wait")
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), "TMUX=/tmp/tmux-test/default,1,0", "TMUX_PANE=%7")
+	var agentErr bytes.Buffer
+	cmd.Stderr = &agentErr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -125,11 +130,19 @@ func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
 	m, hub := newTestMonitor(t, home, classify.Rule{Name: "E2E Agent", Programs: []string{"e2e-agent"}, Transcript: "claude"})
 	time.Sleep(100 * time.Millisecond) // let the child spawn
 	m.Tick(time.Now())
-	time.Sleep(50 * time.Millisecond)
-	m.Tick(time.Now())
-	st := hub.Latest()
-
-	agent := find(st, func(a Agent) bool { return a.PID == cmd.Process.Pid })
+	// CPU is a delta between ticks. macOS reports CPU time in 10 ms steps, so over a short
+	// interval a single step looks like a busy process; tick until the fakes have settled.
+	var st *State
+	var agent *Agent
+	for i := 0; i < 20; i++ {
+		time.Sleep(250 * time.Millisecond)
+		m.Tick(time.Now())
+		st = hub.Latest()
+		agent = find(st, func(a Agent) bool { return a.PID == cmd.Process.Pid })
+		if agent != nil && agent.Status == StatusWaiting {
+			break
+		}
+	}
 	if agent == nil {
 		// Say what the platform layer saw, so a failure on a platform we cannot reproduce
 		// locally (macOS CI) is diagnosable from the log.
@@ -142,7 +155,7 @@ func TestAgentDiscoveryTranscriptAndControl(t *testing.T) {
 			}
 		}
 		alive := cmd.Process.Signal(syscall.Signal(0)) == nil
-		t.Fatalf("agent pid %d not found in %+v (process alive=%v; %s)", cmd.Process.Pid, st.Agents, alive, seen)
+		t.Fatalf("agent pid %d not found in %+v (process alive=%v; %s; stderr=%q)", cmd.Process.Pid, st.Agents, alive, seen, agentErr.String())
 	}
 	// macOS cannot read a process environment, so there is no tmux pane there.
 	if agent.Kind != KindAgent || agent.Name != "E2E Agent" || (runtime.GOOS == "linux" && agent.TmuxPane != "%7") || agent.Procs < 2 {

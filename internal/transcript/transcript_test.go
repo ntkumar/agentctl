@@ -179,7 +179,8 @@ func TestDiscovery(t *testing.T) {
 		t.Fatalf("bare -r %q", got)
 	}
 	dirs := ClaudeProjectDirs("/h/.claude", "/home/k/my.repo_x")
-	if dirs[0] != "/h/.claude/projects/-home-k-my-repo-x" || len(dirs) != 2 || dirs[1] != "/h/.claude/projects/-home-k-my-repo_x" {
+	want0, want1 := filepath.Join("/h/.claude", "projects", "-home-k-my-repo-x"), filepath.Join("/h/.claude", "projects", "-home-k-my-repo_x")
+	if len(dirs) != 2 || dirs[0] != want0 || dirs[1] != want1 { // OS-specific separators
 		t.Fatalf("dirs %v", dirs)
 	}
 	if CodexFromFDs([]string{"/h/.codex/sessions/2026/12/05/rollout-x.jsonl"}) == "" {
