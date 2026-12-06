@@ -39,7 +39,7 @@ Options go after the closing parenthesis: `-Service` starts it at every logon (a
 ## Build from source
 
 ```sh
-go build -ldflags "-X main.version=0.1.0" -o agentctl .   # Go >= 1.23
+go build -ldflags "-X main.version=0.1.0" -o agentctl .   # Go >= 1.27.4
 ./agentctl                 # prints:  Open: http://127.0.0.1:7777/#token=…
 ./agentctl url             # print the URL again later
 ```
