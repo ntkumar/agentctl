@@ -102,6 +102,20 @@ The daemon runs as you and can signal your processes, so:
 - **Network detection** reads only agentctl's own network namespace. Containerised agents and traffic sent through an HTTP proxy are invisible to it. Endpoints behind shared CDN IPs, such as OpenAI and Google, are marked `possible` because unrelated traffic to the same IPs can match. Browsers are ignored through `ignore_comms`. If you set that key, it replaces the default list.
 - **Pausing** an agent mid-request can make its API stream time out when you resume it.
 
+## Usage over time
+
+The **Usage** tab (or press `u`) charts tokens and cost per day, week or month, stacked by model, for the last 7 days, 30 days, 90 days, a year, or all time. The same data is at `GET /api/v1/usage?days=N` (`0` = everything).
+
+It is rebuilt from the transcripts that Claude Code (`~/.claude/projects`, including sub-agent files, plus `~/.config/claude`) and Codex CLI (`~/.codex/sessions`) already keep, so it works retroactively, needs no database and survives restarts. agentctl records nothing of its own. Things to know:
+
+- **Only transcript-backed agents are counted.** Agents that report over the API, Gemini CLI and the rest have no transcript, so they do not appear here.
+- **It can only see what is still on disk.** Delete or rotate your transcripts and that history is gone.
+- **It uses the same accounting as the live view** (the same Claude deduplication and price table), but additionally deduplicates across files, since resumed sessions and sub-agents can repeat a response. A test checks that the history totals equal the live totals for the same file.
+- **Codex tokens are counted, but not priced** unless you add prices to your config (see above). The chart's Cost view then leaves them out and says so; switch to Tokens to see them.
+- **Days use the machine's local time zone**; weeks start on Monday. A request is placed on the day of its transcript timestamp.
+- **`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are read from agentctl's own environment.** Started as a systemd, launchd or Scheduled Task service it will not see a value you export in a shell; the defaults under your home directory are used.
+- The first scan runs in the background (the tab shows "Scanning…"), then unchanged files are not re-read. A very large history is reparsed only for the files that changed.
+
 ## Layout
 
 ```
@@ -109,7 +123,8 @@ main.go                      flags, wiring, embedded UI
 internal/procfs              /proc readers (stat, fds, environ)
 internal/classify            agent / MCP rules
 internal/netwatch            /proc/net/tcp{,6} + endpoint resolution
-internal/transcript          Claude Code + Codex tailers, session discovery
+internal/transcript          Claude Code + Codex tailers, session discovery, per-file usage extraction
+internal/usage               usage history: scans transcripts, buckets by local day
 internal/pricing             price table, cost
 internal/monitor             discovery loop, status, ingest, controls, event hub
 internal/control             pidfd-guarded signals, tmux focus

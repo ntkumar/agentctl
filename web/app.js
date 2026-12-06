@@ -498,7 +498,10 @@ function onKey(ev) {
     return;
   }
   if (typing || ev.ctrlKey || ev.metaKey || ev.altKey || $("confirm").open || $("shortcuts").open) return;
+  // The Live-only shortcuts do nothing on the Usage view.
+  if (ui.view === "usage" && (ev.key === "Enter" || (ev.key.length === 1 && "/jkap".includes(ev.key)))) return;
   switch (ev.key) {
+    case "u": setView(ui.view === "usage" ? "live" : "usage"); break;
     case "/": ev.preventDefault(); $("filter").focus(); break;
     case "j": moveCursor(1); break;
     case "k": moveCursor(-1); break;
@@ -513,6 +516,225 @@ function onKey(ev) {
       break;
     }
   }
+}
+
+// ---- usage over time -------------------------------------------------------
+// Data comes from /api/v1/usage: one row per (local day, source, model), read from the
+// Claude Code and Codex transcripts. Weeks and months are rolled up here from the
+// "YYYY-MM-DD" strings, so no time-zone arithmetic is involved.
+const USAGE_RANGES = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "All time"]];
+const USAGE_GRANS = [["day", "Day"], ["week", "Week"], ["month", "Month"]];
+const DEFAULT_GRAN = { 7: "day", 30: "day", 90: "day", 365: "week", 0: "month" };
+const MAX_BUCKETS = 4000;
+const TOP_MODELS = 5;
+
+ui.view = "live";
+ui.usage = { days: 30, gran: "day", granSet: false, metric: "cost", rep: null, err: null, timer: null };
+try {
+  const s = JSON.parse(localStorage.getItem("agentctl.usage") || "null");
+  if (s && USAGE_RANGES.some(([d]) => d === s.days)) ui.usage.days = s.days;
+  if (s && USAGE_GRANS.some(([g]) => g === s.gran)) { ui.usage.gran = s.gran; ui.usage.granSet = true; }
+  if (s && (s.metric === "cost" || s.metric === "tokens")) ui.usage.metric = s.metric;
+} catch (_) { /* storage disabled or corrupt: use defaults */ }
+if (!ui.usage.granSet) ui.usage.gran = DEFAULT_GRAN[ui.usage.days];
+
+const pad2 = (n) => String(n).padStart(2, "0");
+const ymd = (d) => d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
+const parseYMD = (s) => new Date(s + "T00:00:00Z");
+function localToday() { const n = new Date(); return n.getFullYear() + "-" + pad2(n.getMonth() + 1) + "-" + pad2(n.getDate()); }
+
+function bucketKey(date, gran) {
+  if (gran === "day") return date;
+  if (gran === "month") return date.slice(0, 7);
+  const d = parseYMD(date);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); // weeks start on Monday
+  return ymd(d);
+}
+function nextKey(key, gran) {
+  if (gran === "month") { const [y, m] = key.split("-").map(Number); return ymd(new Date(Date.UTC(y, m, 1))).slice(0, 7); }
+  const d = parseYMD(key);
+  d.setUTCDate(d.getUTCDate() + (gran === "week" ? 7 : 1));
+  return ymd(d);
+}
+function bucketLabel(key, gran) {
+  if (gran === "month") return parseYMD(key + "-01").toLocaleDateString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
+  return parseYMD(key).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+const bucketTitle = (key, gran) => gran === "week" ? "Week of " + bucketLabel(key, gran) : gran === "month"
+  ? parseYMD(key + "-01").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })
+  : parseYMD(key).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+
+// usageModel summarises the whole range per model and picks the legend order.
+function usageModels(rows, metric) {
+  const by = new Map();
+  for (const r of rows) {
+    let m = by.get(r.model);
+    if (!m) by.set(r.model, m = { model: r.model, source: r.source, requests: 0, tokens: 0, cost: 0, unpriced: 0 });
+    m.requests += r.requests; m.tokens += tokTotal(r.usage); m.cost += r.cost_usd; m.unpriced += r.unpriced_tokens || 0;
+  }
+  const key = (m) => metric === "cost" ? m.cost : m.tokens;
+  return [...by.values()].sort((a, b) => key(b) - key(a) || b.tokens - a.tokens || a.model.localeCompare(b.model));
+}
+
+function usageBuckets(rep, gran, metric, shown) {
+  const today = localToday();
+  const startKey = bucketKey(rep.from || today, gran);
+  let endKey = bucketKey(rep.to && rep.to > today ? rep.to : today, gran);
+  if (endKey < startKey) endKey = startKey;
+  const series = new Map(shown.slice(0, TOP_MODELS).map((m, i) => [m.model, i]));
+  const mk = (key) => ({ key, cost: 0, tokens: 0, requests: 0, seg: new Array(TOP_MODELS + 1).fill(0), unpriced: 0 });
+  const map = new Map();
+  for (let k = startKey, n = 0; n < MAX_BUCKETS; k = nextKey(k, gran), n++) { map.set(k, mk(k)); if (k >= endKey) break; }
+  for (const r of rep.rows) {
+    const k = bucketKey(r.date, gran);
+    let b = map.get(k);
+    if (!b) map.set(k, b = mk(k));
+    const v = metric === "cost" ? r.cost_usd : tokTotal(r.usage);
+    b.seg[series.has(r.model) ? series.get(r.model) : TOP_MODELS] += v;
+    b.cost += r.cost_usd; b.tokens += tokTotal(r.usage); b.requests += r.requests; b.unpriced += r.unpriced_tokens || 0;
+  }
+  return [...map.values()].sort((a, b) => a.key < b.key ? -1 : 1);
+}
+
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+const axisFmt = (metric) => metric === "cost" ? (v) => "$" + (v >= 10 ? Math.round(v) : +v.toFixed(2)) : fmtTok;
+
+// The chart is drawn at the width it is displayed at, so its text is not scaled.
+const chartWidth = () => Math.max(360, Math.min(1600, $("usageView").clientWidth - 48 - 34));
+
+function usageChart(buckets, gran, metric, hasOther) {
+  const W = chartWidth(), H = 280, L = 54, R = 10, T = 12, B = 28;
+  const iw = W - L - R, ih = H - T - B, n = buckets.length;
+  const total = (b) => b.seg.reduce((a, x) => a + x, 0);
+  const max = niceMax(Math.max(...buckets.map(total)));
+  const fmt = axisFmt(metric);
+  const svg = h("svg:svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": "Usage by " + gran + ", stacked by model" });
+  for (let i = 0; i <= 4; i++) {
+    const y = T + ih - (ih * i) / 4;
+    svg.append(h("svg:line", { class: "grid", x1: L, x2: W - R, y1: y, y2: y }));
+    const t = h("svg:text", { class: "yl", x: L - 8, y: y + 4 }); t.textContent = fmt((max * i) / 4); svg.append(t);
+  }
+  const slot = iw / n, bw = Math.max(1, slot * (n > 60 ? 0.8 : 0.66));
+  const every = Math.max(1, Math.ceil(n / 8));
+  buckets.forEach((b, i) => {
+    const x = L + i * slot + (slot - bw) / 2;
+    let y = T + ih;
+    const g = h("svg:g", {});
+    b.seg.forEach((v, s) => {
+      if (!(v > 0) || (s === TOP_MODELS && !hasOther)) return;
+      const hh = Math.max(1, (v / max) * ih);
+      y -= hh;
+      g.append(h("svg:rect", { class: "seg s" + s, x: x.toFixed(2), y: y.toFixed(2), width: bw.toFixed(2), height: hh.toFixed(2), rx: Math.min(2, bw / 4) }));
+    });
+    const tip = [bucketTitle(b.key, gran), fmtUSD(b.cost) + (b.unpriced ? "+" : "") + " · " + fmtTok(b.tokens) + " tokens · " + fmtInt(b.requests) + " requests"];
+    const hit = h("svg:rect", { class: "hit", x: (L + i * slot).toFixed(2), y: T, width: slot.toFixed(2), height: ih });
+    hit.append(h("svg:title", {}, tip.join("\n")));
+    g.append(hit);
+    svg.append(g);
+    if (i % every === 0) { const t = h("svg:text", { class: "xl", x: (L + i * slot + slot / 2).toFixed(1), y: H - 8 }); t.textContent = bucketLabel(b.key, gran); svg.append(t); }
+  });
+  return svg;
+}
+
+function usageEmpty(title, body) {
+  return h("div", { class: "usage-empty" }, h("h3", {}, title), h("div", {}, body));
+}
+
+function renderUsage() {
+  const u = ui.usage, root = $("usageView");
+  const chips = (label, opts, cur, set) => h("div", { class: "seg-group" }, h("span", { class: "lbl" }, label),
+    opts.map(([v, text]) => h("button", { class: "chip" + (v === cur ? " on" : ""), type: "button", onclick: () => set(v) }, text)));
+  const controls = h("div", { class: "usage-controls" },
+    chips("Range", USAGE_RANGES, u.days, (d) => { u.days = d; if (!u.granSet) u.gran = DEFAULT_GRAN[d]; saveUsagePrefs(); u.rep = null; renderUsage(); loadUsage(); }),
+    chips("Group by", USAGE_GRANS, u.gran, (g) => { u.gran = g; u.granSet = true; saveUsagePrefs(); renderUsage(); }),
+    chips("Show", [["cost", "Cost"], ["tokens", "Tokens"]], u.metric, (m) => { u.metric = m; saveUsagePrefs(); renderUsage(); }));
+
+  const rep = u.rep;
+  if (!rep) { root.replaceChildren(controls, usageEmpty(u.err ? "Could not load usage" : "Loading…", u.err || "")); return; }
+  if (rep.scanning) { root.replaceChildren(controls, usageEmpty("Scanning transcripts…", "Reading your Claude Code and Codex session logs. This only takes a moment.")); return; }
+  if (!rep.rows.length) {
+    root.replaceChildren(controls, usageEmpty("No usage in this range",
+      rep.files ? "Try a longer range." : "No transcripts found. History is read from ~/.claude/projects and ~/.codex/sessions."));
+    return;
+  }
+
+  const models = usageModels(rep.rows, u.metric);
+  const shown = models.filter((m) => (u.metric === "cost" ? m.cost : m.tokens) > 0);
+  const buckets = usageBuckets(rep, u.gran, u.metric, shown);
+  const sum = (f) => models.reduce((a, m) => a + f(m), 0);
+  const cost = sum((m) => m.cost), tokens = sum((m) => m.tokens), reqs = sum((m) => m.requests), unpriced = sum((m) => m.unpriced);
+  const peak = buckets.reduce((a, b) => (b.cost > a.cost ? b : a), buckets[0]);
+  const days = Math.max(1, Math.round((parseYMD(localToday()) - parseYMD(rep.from)) / 864e5) + 1);
+  const tile = (cls, v, label, tip) => h("div", { class: "tile " + cls, title: tip || null }, h("div", { class: "v" }, v), h("div", { class: "l" }, label));
+  const tiles = h("div", { class: "summary" },
+    tile("t-cost", fmtUSD(cost) + (unpriced ? "+" : ""), unpriced ? "Cost (partial)" : "Cost", unpriced ? fmtTok(unpriced) + " tokens have no price entry and are not in this total" : null),
+    tile("t-tokens", fmtTok(tokens), "Tokens"),
+    tile("t-agents", fmtInt(reqs), "Requests"),
+    tile("t-active", fmtUSD(cost / days), "Avg cost / day", "Over " + days + " days"),
+    tile("t-waiting", peak.cost > 0 ? fmtUSD(peak.cost) : "—", "Peak " + u.gran, peak.cost > 0 ? bucketTitle(peak.key, u.gran) : null));
+
+  const legend = h("div", { class: "ulegend" });
+  shown.slice(0, TOP_MODELS).forEach((m, i) => legend.append(h("span", { class: "s" + i }, h("span", { class: "sw" }), m.model)));
+  const hasOther = shown.length > TOP_MODELS;
+  if (hasOther) legend.append(h("span", { class: "s5" }, h("span", { class: "sw" }), "Other (" + (shown.length - TOP_MODELS) + ")"));
+  const note = u.metric === "cost" && unpriced > 0
+    ? h("div", { class: "footnote" }, "Models with no price entry (for example Codex models) are counted in tokens but not in cost. Switch to Tokens to see them, or add prices in the config's ",
+        h("code", {}, "pricing"), " section.")
+    : null;
+  const card = shown.length
+    ? h("div", { class: "chartcard" }, usageChart(buckets, u.gran, u.metric, hasOther), legend)
+    : usageEmpty("Nothing to chart in " + (u.metric === "cost" ? "cost" : "tokens"),
+        u.metric === "cost" ? "None of the models in this range have a price entry. Switch to Tokens to see them." : "No tokens in this range.");
+
+  const th = (t, cls) => h("th", { class: cls || null }, t);
+  const table = h("table", { class: "utable" },
+    h("thead", {}, h("tr", {}, th("Model"), th("Source"), th("Requests", "num"), th("Tokens", "num"), th("Cost", "num"))),
+    h("tbody", {}, models.map((m) => h("tr", {},
+      h("td", { class: "mono" }, m.model), h("td", {}, m.source),
+      h("td", { class: "num" }, fmtInt(m.requests)), h("td", { class: "num" }, fmtTok(m.tokens)),
+      h("td", { class: "num" + (m.cost === 0 && m.unpriced ? " na" : "") }, m.cost === 0 && m.unpriced ? "n/a" : fmtUSD(m.cost) + (m.unpriced ? "+" : ""))))));
+
+  const when = rep.generated_at && !rep.generated_at.startsWith("0001") ? " · updated " + ago(rep.generated_at) : "";
+  const foot = h("div", { class: "footnote" },
+    `Read from ${fmtInt(rep.files)} transcript file${rep.files === 1 ? "" : "s"} on this machine (Claude Code and Codex CLI)${when}. ` +
+    "Agents that only report over the API have no transcript and are not included. Days use this machine's time zone (" + rep.tz + "); weeks start on Monday.");
+  root.replaceChildren(controls, tiles, card, ...(note ? [note] : []), table, foot);
+}
+
+function saveUsagePrefs() {
+  const u = ui.usage;
+  try { localStorage.setItem("agentctl.usage", JSON.stringify({ days: u.days, gran: u.gran, metric: u.metric })); } catch (_) { /* ignore */ }
+}
+
+async function loadUsage() {
+  const u = ui.usage;
+  clearTimeout(u.timer);
+  const days = u.days;
+  try { const rep = await api("/api/v1/usage?days=" + days); if (days !== u.days) return; u.rep = rep; u.err = null; }
+  catch (e) { if (days !== u.days) return; u.err = e.message; }
+  if (ui.view !== "usage") return;
+  renderUsage();
+  // Poll quickly while the first scan runs, then just keep the numbers fresh.
+  u.timer = setTimeout(loadUsage, u.rep && u.rep.scanning ? 1500 : 30000);
+}
+
+function setView(v) {
+  if (v === ui.view) return;
+  ui.view = v;
+  const usage = v === "usage";
+  if (ui.selected) select(null);
+  $("tabLive").classList.toggle("on", !usage); $("tabLive").setAttribute("aria-pressed", String(!usage));
+  $("tabUsage").classList.toggle("on", usage); $("tabUsage").setAttribute("aria-pressed", String(usage));
+  $("app").classList.toggle("hidden", usage);
+  $("usageView").classList.toggle("hidden", !usage);
+  document.querySelector(".search").classList.toggle("hidden", usage);
+  clearTimeout(ui.usage.timer);
+  if (usage) { renderUsage(); loadUsage(); }
 }
 
 // ---- main ----------------------------------------------------------------
@@ -532,6 +754,9 @@ async function main() {
     }
   }
   $("app").classList.remove("hidden");
+  $("tabs").classList.remove("hidden");
+  $("tabLive").addEventListener("click", () => setView("live"));
+  $("tabUsage").addEventListener("click", () => setView("usage"));
   if (ui.state) applyState(ui.state);
   for (const id of ["filter", "showExited", "showMcp"]) $(id).addEventListener("input", () => ui.state && renderBoard());
   $("sort").addEventListener("change", (ev) => { ui.sort = ev.target.value; if (ui.state) renderBoard(); });
@@ -559,6 +784,8 @@ async function main() {
     if (ui.feedCollapsed && ev.target.closest(".feed-head") && !ev.target.closest("#feedToggle")) setFeedCollapsed(false, true);
   });
   document.addEventListener("keydown", onKey);
+  let resizing = 0;
+  addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => ui.view === "usage" && renderUsage(), 150); });
   // Re-render periodically so relative times ("up 5m") stay fresh between states.
   setInterval(() => ui.state && renderBoard(), 15000);
   connect();

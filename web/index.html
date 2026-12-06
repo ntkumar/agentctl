@@ -16,6 +16,10 @@
     <span class="brand-name">agentctl</span>
     <span id="conn" class="pill conn off" title="Live stream status"><span class="dot"></span><span id="connText">offline</span></span>
   </div>
+  <nav id="tabs" class="tabs hidden" aria-label="View">
+    <button id="tabLive" class="tab on" type="button" aria-pressed="true">Live</button>
+    <button id="tabUsage" class="tab" type="button" aria-pressed="false" title="Usage over time (u)">Usage</button>
+  </nav>
   <div class="search">
     <input id="filter" type="search" placeholder="Search agents, models, paths, pids…" autocomplete="off" aria-label="Search">
     <kbd>/</kbd>
@@ -80,6 +84,8 @@
   </aside>
 </main>
 
+<main id="usageView" class="usagepane hidden" aria-label="Usage over time"></main>
+
 <div id="scrim" class="scrim hidden"></div>
 <aside id="drawer" class="drawer hidden" aria-label="Agent details"></aside>
 
@@ -104,6 +110,7 @@
       <dt><kbd>p</kbd></dt><dd>Pause or resume the open agent</dd>
       <dt><kbd>Esc</kbd></dt><dd>Close the drawer</dd>
       <dt><kbd>a</kbd></dt><dd>Collapse or expand the activity panel</dd>
+      <dt><kbd>u</kbd></dt><dd>Switch between Live and Usage</dd>
       <dt><kbd>t</kbd></dt><dd>Toggle theme</dd>
     </dl>
     <div class="modal-actions"><button class="btn" type="submit">Close</button></div>
