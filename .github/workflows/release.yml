@@ -31,9 +31,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
-          if ! goreleaser release --clean 2>&1 | tee release.log; then
-            # Job logs are only readable when signed in; repeat the end of GoReleaser's
-            # output as annotations, which show on the run summary page.
-            tail -n 30 release.log | while IFS= read -r line; do printf '::error::%s\n' "${line//%/%25}"; done
+          # The log lives outside the checkout: GoReleaser refuses to run on a dirty work tree.
+          log="$RUNNER_TEMP/release.log"
+          if ! goreleaser release --clean 2>&1 | tee "$log"; then
+            # Job logs are only readable when signed in. Repeat the end of GoReleaser's output,
+            # with the work tree status, as one annotation (GitHub keeps only 10 per step).
+            { echo "git status:"; git status --short; echo "---"; tail -n 40 "$log"; } > "$RUNNER_TEMP/summary.txt"
+            msg=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/summary.txt")
+            msg="${msg//'%'/'%25'}"; msg="${msg//$'\r'/'%0D'}"; msg="${msg//$'\n'/'%0A'}"
+            echo "::error title=goreleaser failed::$msg"
             exit 1
           fi
