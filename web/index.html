@@ -3,53 +3,108 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>agentctl</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d5efc'/%3E%3Cpath d='M16 6l8 10-8 10-8-10z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head>
 <body>
-<header>
-  <div class="brand"><span class="logo">◆</span> agentctl <span id="conn" class="conn off" title="stream status">offline</span></div>
-  <div id="totals" class="totals"></div>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">◆</span>
+    <span class="brand-name">agentctl</span>
+    <span id="conn" class="pill conn off" title="Live stream status"><span class="dot"></span><span id="connText">offline</span></span>
+  </div>
+  <div class="search">
+    <input id="filter" type="search" placeholder="Search agents, models, paths, pids…" autocomplete="off" aria-label="Search">
+    <kbd>/</kbd>
+  </div>
+  <div class="top-actions">
+    <button id="help" class="icon-btn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+    <button id="theme" class="icon-btn" type="button" title="Toggle theme" aria-label="Toggle theme"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></button>
+  </div>
 </header>
 
+<div id="warnings" class="warnings hidden" role="status"></div>
+
 <div id="auth" class="auth hidden">
-  <h2>Token required</h2>
-  <p>Open the URL printed by <code>agentctl url</code>. It carries the API token in the URL fragment, which is never sent to the server.</p>
+  <div class="auth-card">
+    <h2>Token required</h2>
+    <p>Open the URL printed by <code>agentctl url</code>. It carries the API token in the URL fragment, which is never sent to the server.</p>
+  </div>
 </div>
 
-<div id="warnings" class="warnings hidden"></div>
-
-<main id="app" class="hidden">
-  <section class="agents">
-    <div class="toolbar">
-      <input id="filter" type="search" placeholder="Filter by name, cwd, model, pid…" autocomplete="off">
-      <label><input id="showExited" type="checkbox" checked> exited</label>
-      <label><input id="showMcp" type="checkbox" checked> MCP</label>
+<main id="app" class="layout hidden">
+  <section class="board">
+    <div id="summary" class="summary"></div>
+    <div class="controls">
+      <div id="statusChips" class="chips" role="tablist" aria-label="Filter by status"></div>
+      <div class="controls-right">
+        <label class="toggle"><input id="showMcp" type="checkbox" checked><span>MCP</span></label>
+        <label class="toggle"><input id="showExited" type="checkbox" checked><span>Exited</span></label>
+        <select id="sort" aria-label="Sort">
+          <option value="attention">Needs attention first</option>
+          <option value="cost">Highest cost</option>
+          <option value="newest">Newest</option>
+          <option value="cpu">Highest CPU</option>
+        </select>
+      </div>
     </div>
     <div id="groups"></div>
   </section>
 
-  <aside class="side">
-    <div id="detail" class="detail hidden"></div>
+  <aside id="feedPanel" class="feedpanel">
     <div class="feed-head">
       <h3>Activity</h3>
-      <select id="feedType">
-        <option value="">all types</option>
-        <option value="tool">tool</option>
-        <option value="prompt">prompt</option>
-        <option value="message">message</option>
-        <option value="error">error</option>
-        <option value="net">net</option>
-        <option value="lifecycle">lifecycle</option>
-        <option value="control">control</option>
-      </select>
-      <button id="feedScope" class="ghost" type="button">all agents</button>
-      <button id="feedPause" class="ghost" type="button">pause</button>
+      <div class="feed-tools">
+        <select id="feedType" aria-label="Event type">
+          <option value="">All types</option>
+          <option value="tool">Tool calls</option>
+          <option value="prompt">Prompts</option>
+          <option value="message">Messages</option>
+          <option value="error">Errors</option>
+          <option value="net">Network</option>
+          <option value="lifecycle">Lifecycle</option>
+          <option value="control">Control</option>
+        </select>
+        <button id="feedScope" class="btn small" type="button" title="Show events for the selected agent only">All agents</button>
+        <button id="feedPause" class="btn small" type="button">Pause</button>
+      </div>
     </div>
     <ol id="feed" class="feed"></ol>
   </aside>
 </main>
+
+<div id="scrim" class="scrim hidden"></div>
+<aside id="drawer" class="drawer hidden" aria-label="Agent details"></aside>
+
+<dialog id="confirm" class="modal">
+  <form method="dialog">
+    <h3 id="confirmTitle"></h3>
+    <p id="confirmBody"></p>
+    <div class="modal-actions">
+      <button class="btn" value="cancel" type="submit">Cancel</button>
+      <button id="confirmOk" class="btn danger solid" value="ok" type="submit">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="shortcuts" class="modal">
+  <form method="dialog">
+    <h3>Keyboard shortcuts</h3>
+    <dl class="keys">
+      <dt><kbd>/</kbd></dt><dd>Focus search</dd>
+      <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next / previous agent</dd>
+      <dt><kbd>Enter</kbd></dt><dd>Open the highlighted agent</dd>
+      <dt><kbd>p</kbd></dt><dd>Pause or resume the open agent</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close the drawer</dd>
+      <dt><kbd>t</kbd></dt><dd>Toggle theme</dd>
+    </dl>
+    <div class="modal-actions"><button class="btn" type="submit">Close</button></div>
+  </form>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
 </body>
 </html>
