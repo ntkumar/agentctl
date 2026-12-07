@@ -53,11 +53,11 @@ Flags: `-addr`, `-config` (default `~/.config/agentctl/config.json`), `-token-fi
 ```python
 from agentctl_client import AgentctlReporter          # clients/python, stdlib only
 
-with AgentctlReporter("claims-triage-7", name="Claims triage", model="claude-sonnet-5-5",
-                      meta={"tenant": "acme", "workflow": "fnol"}) as rep:
+with AgentctlReporter("support-triage-7", name="Support triage", model="claude-sonnet-5-5",
+                      meta={"tenant": "acme", "workflow": "tickets"}) as rep:
     rep.add_usage(input_tokens=1200, output_tokens=340, cache_read_tokens=9000)
-    rep.event("tool", "policy_lookup(P-1234)")
-    rep.set_status("waiting", "awaiting adjuster approval")
+    rep.event("tool", "ticket_lookup(T-1234)")
+    rep.set_status("waiting", "awaiting reviewer approval")
 ```
 
 ```go

@@ -4,12 +4,12 @@ Usage in a platform agent:
 
     from agentctl_client import AgentctlReporter
 
-    rep = AgentctlReporter("claims-triage-7", name="Claims triage", model="claude-sonnet-5-5",
-                           meta={"tenant": "acme", "workflow": "fnol"})
+    rep = AgentctlReporter("support-triage-7", name="Support triage", model="claude-sonnet-5-5",
+                           meta={"tenant": "acme", "workflow": "tickets"})
     rep.start()                        # background heartbeat every 10s
     rep.add_usage(input_tokens=1200, output_tokens=340, cache_read_tokens=9000)
-    rep.event("tool", "policy_lookup(policy_id=P-1234)")
-    rep.set_status("waiting", "awaiting underwriter approval")
+    rep.event("tool", "ticket_lookup(ticket_id=T-1234)")
+    rep.set_status("waiting", "awaiting reviewer approval")
     ...
     rep.stop(done=True)
 

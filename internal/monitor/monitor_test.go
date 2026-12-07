@@ -238,22 +238,22 @@ func TestStalePIDIsNotSignalled(t *testing.T) {
 func TestIngest(t *testing.T) {
 	m, hub := newTestMonitor(t, t.TempDir())
 	cost := 0.5
-	err := m.Ingest(Report{ID: "claims-1", Name: "Claims triage", Status: "waiting", Model: "claude-haiku-4-5",
+	err := m.Ingest(Report{ID: "support-1", Name: "Support triage", Status: "waiting", Model: "claude-haiku-4-5",
 		PID: os.Getpid(), Usage: &ReportUsage{Input: 1_000_000}, Meta: map[string]string{"tenant": "acme"},
-		Events: []ReportEvent{{Type: "tool", Summary: "policy_lookup"}}})
+		Events: []ReportEvent{{Type: "tool", Summary: "ticket_lookup"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.Tick(time.Now())
-	a := find(hub.Latest(), func(a Agent) bool { return a.ID == "r:claims-1" })
+	a := find(hub.Latest(), func(a Agent) bool { return a.ID == "r:support-1" })
 	if a == nil || a.Kind != KindPlatform || a.Status != StatusWaiting || a.CostUSD != 1 || a.Meta["tenant"] != "acme" || (runtime.GOOS != "windows" && a.PID != os.Getpid()) {
 		t.Fatalf("report agent: %+v", a)
 	}
-	if err := m.Ingest(Report{ID: "claims-1", CostUSD: &cost, Done: true}); err != nil {
+	if err := m.Ingest(Report{ID: "support-1", CostUSD: &cost, Done: true}); err != nil {
 		t.Fatal(err)
 	}
 	m.Tick(time.Now())
-	a = find(hub.Latest(), func(a Agent) bool { return a.ID == "r:claims-1" })
+	a = find(hub.Latest(), func(a Agent) bool { return a.ID == "r:support-1" })
 	if a.Status != StatusExited || a.CostUSD != 0.5 {
 		t.Fatalf("done report: %+v", a)
 	}

@@ -42,8 +42,8 @@ func TestClassify(t *testing.T) {
 }
 
 func TestExtraRulesTakePrecedence(t *testing.T) {
-	c := New([]Rule{{Name: "Claims Agent", Programs: []string{"claims-agent"}}})
-	if r := c.Classify([]string{"/srv/bin/claims-agent", "--tenant", "x"}); r == nil || r.Name != "Claims Agent" {
+	c := New([]Rule{{Name: "Support Agent", Programs: []string{"support-agent"}}})
+	if r := c.Classify([]string{"/srv/bin/support-agent", "--tenant", "x"}); r == nil || r.Name != "Support Agent" {
 		t.Fatalf("got %+v", r)
 	}
 }

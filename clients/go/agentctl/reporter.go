@@ -1,11 +1,11 @@
 // Package agentctl is a heartbeat client for the agentctl control center.
 //
-//	r, err := agentctl.NewReporter(agentctl.Options{ID: "claims-triage-7", Name: "Claims triage",
+//	r, err := agentctl.NewReporter(agentctl.Options{ID: "support-triage-7", Name: "Support triage",
 //		Model: "claude-sonnet-5-5", Meta: map[string]string{"tenant": "acme"}})
 //	if err != nil { ... }        // only fails if no token can be found
 //	go r.Run(ctx)                // heartbeats until ctx is done, then sends done=true
 //	r.AddUsage(agentctl.Usage{Input: 1200, Output: 340})
-//	r.Event("tool", "policy_lookup(P-1234)")
+//	r.Event("tool", "ticket_lookup(T-1234)")
 //
 // Reporting never blocks or fails the caller; usage is cumulative so a lost
 // heartbeat loses nothing.

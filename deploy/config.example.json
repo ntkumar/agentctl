@@ -5,8 +5,8 @@
   "report_timeout": "60s",
 
   "agent_rules": [
-    { "name": "Claims worker", "programs": ["claims-agent"] },
-    { "name": "Underwriting agent", "path_contains": ["/srv/agents/underwriting/"] }
+    { "name": "Support worker", "programs": ["support-agent"] },
+    { "name": "Reporting agent", "path_contains": ["/srv/agents/reporting/"] }
   ],
 
   "llm_endpoints": [
