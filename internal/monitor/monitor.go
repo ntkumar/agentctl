@@ -67,8 +67,9 @@ type Agent struct {
 	User         uint32              `json:"uid"`
 	TTY          string              `json:"tty,omitempty"`
 	TmuxPane     string              `json:"tmux_pane,omitempty"`
-	Unit         string              `json:"unit,omitempty"`       // systemd service or scope (Linux)
-	UnitScope    string              `json:"unit_scope,omitempty"` // system | user
+	Unit         string              `json:"unit,omitempty"`        // systemd service or scope (Linux)
+	UnitScope    string              `json:"unit_scope,omitempty"`  // system | user
+	UnitMemory   uint64              `json:"unit_memory,omitempty"` // bytes incl. file cache; only for a unit of the agent's own
 	StartedAt    time.Time           `json:"started_at"`
 	ExitedAt     *time.Time          `json:"exited_at,omitempty"`
 	Status       string              `json:"status"`
@@ -110,6 +111,7 @@ type State struct {
 
 // Options configures a Monitor.
 type Options struct {
+	CgroupRoot      string         // cgroup v2 mount; default systemd.DefaultCgroupRoot
 	ProcRoot        string         // Linux procfs mount; ignored elsewhere
 	Sys             sysproc.Source // nil selects the source for the running OS
 	Home            string
@@ -138,6 +140,13 @@ type tracked struct {
 	seenConns  map[string]bool
 	cwdTried   bool // Cwd comes from a lazy per-pid lookup on some platforms
 	lastSeen   time.Time
+
+	unitCgroup  string // cgroup of the process's systemd unit
+	frozen      bool   // stopped by the cgroup freezer
+	usageCgroup string // unit that usageUsec was read from; empty if none
+	usageUsec   uint64
+	thawStatus  string // a reporting agent's status from before it was frozen
+	thawNote    string
 }
 
 // Monitor owns all discovery state. Exported methods are goroutine-safe.
@@ -164,6 +173,9 @@ type Monitor struct {
 func New(o Options) (*Monitor, error) {
 	if o.ProcRoot == "" {
 		o.ProcRoot = "/proc"
+	}
+	if o.CgroupRoot == "" {
+		o.CgroupRoot = systemd.DefaultCgroupRoot
 	}
 	if o.Hub == nil || o.Classifier == nil || o.Prices == nil {
 		return nil, errors.New("monitor: Hub, Classifier and Prices are required")
@@ -396,8 +408,13 @@ func (m *Monitor) Tick(now time.Time) {
 			}
 		}
 		t.a.RSS, t.a.Procs = rss, len(tree)
-		if dt > 0 && !m.lastTick.IsZero() {
+		measured := dt > 0 && !m.lastTick.IsZero()
+		if measured {
 			t.a.CPU = float64(dTicks) / procfs.ClockTicks / dt * 100
+		}
+		if usec, outside, ok := m.ownUnitUsage(t, tree, procs); ok && measured {
+			// The unit also counts processes that started and exited between passes.
+			t.a.CPU = float64(usec)/1e6/dt*100 + float64(outside)/procfs.ClockTicks/dt*100
 		}
 
 		// Connections and "new connection" events.
@@ -434,7 +451,7 @@ func (m *Monitor) Tick(now time.Time) {
 			continue
 		}
 		t.a.Conns = dedupeConns(reportConns[t])
-		t.a.Unit, t.a.UnitScope = "", ""
+		t.a.Unit, t.a.UnitScope, t.unitCgroup, t.frozen = "", "", "", false
 		if t.a.ExitedAt == nil && now.Sub(t.lastSeen) > m.o.ReportTimeout {
 			t.a.Status, t.a.StatusNote = StatusStale, "no heartbeat for "+now.Sub(t.lastSeen).Round(time.Second).String()
 		}
@@ -446,12 +463,13 @@ func (m *Monitor) Tick(now time.Time) {
 					rss += procs[q].RSSBytes
 				}
 				t.a.RSS, t.a.Procs = rss, len(tree)
+				m.setUnit(t, t.a.PID) // before controlsFor, which depends on it
 				t.a.Controls = m.controlsFor(p, t)
-				m.setUnit(t, t.a.PID)
 			} else {
 				t.a.Controls = nil
 			}
 		}
+		setReportFrozen(t)
 	}
 
 	// 6. Exits and retention.
@@ -461,8 +479,9 @@ func (m *Monitor) Tick(now time.Time) {
 			x := now
 			t.a.ExitedAt, t.a.Status, t.a.StatusNote = &x, StatusExited, ""
 			t.a.CPU, t.a.Conns, t.a.Controls, t.tailer = 0, nil, nil, nil
+			t.a.UnitMemory = 0
 			m.emit(t, "lifecycle", "exited", now, false)
-		case t.a.Source == "report" && t.a.ExitedAt == nil && now.Sub(t.lastSeen) > 15*time.Minute:
+		case t.a.Source == "report" && t.a.ExitedAt == nil && !t.frozen && now.Sub(t.lastSeen) > 15*time.Minute:
 			x := now
 			t.a.ExitedAt, t.a.Status = &x, StatusExited
 		}
@@ -474,9 +493,74 @@ func (m *Monitor) Tick(now time.Time) {
 	m.o.Hub.PublishState(m.snapshotLocked(now))
 }
 
-// setUnit records which systemd unit a verified process runs in.
+// setUnit records which systemd unit a verified process runs in, and whether the
+// cgroup freezer has stopped it. A frozen process still reads as sleeping.
 func (m *Monitor) setUnit(t *tracked, pid int) {
-	t.a.Unit, t.a.UnitScope = systemd.UnitFromCgroup(m.sys.Cgroup(pid))
+	cgroup := m.sys.Cgroup(pid)
+	t.a.Unit, t.a.UnitScope, t.unitCgroup = systemd.UnitFromCgroup(cgroup)
+	t.frozen = systemd.Frozen(m.o.CgroupRoot, cgroup)
+}
+
+// ownUnitUsage accounts for an agent whose unit holds nothing but the agent and
+// its descendants; a unit shared with anything else says nothing about the agent.
+// It sets the agent's unit memory and returns the CPU time the unit used since
+// the previous pass, plus the ticks used by any descendants outside the unit.
+// ok is false when there is no previous reading to compare with.
+func (m *Monitor) ownUnitUsage(t *tracked, tree []int, procs map[int]*procfs.Proc) (usec, outside uint64, ok bool) {
+	prevCgroup, prevUsec := t.usageCgroup, t.usageUsec
+	t.usageCgroup, t.a.UnitMemory = "", 0
+	if t.unitCgroup == "" {
+		return 0, 0, false
+	}
+	inTree := make(map[int]bool, len(tree))
+	for _, pid := range tree {
+		inTree[pid] = true
+	}
+	inUnit := map[int]bool{}
+	for _, pid := range systemd.Members(m.o.CgroupRoot, t.unitCgroup) {
+		// A pid missing from the scan started after it, so it cannot be judged yet.
+		if procs[pid] != nil && !inTree[pid] {
+			return 0, 0, false
+		}
+		inUnit[pid] = true
+	}
+	if !inUnit[tree[0]] {
+		return 0, 0, false
+	}
+	t.a.UnitMemory = systemd.Memory(m.o.CgroupRoot, t.unitCgroup)
+	now, read := systemd.CPUUsec(m.o.CgroupRoot, t.unitCgroup)
+	if !read {
+		return 0, 0, false
+	}
+	t.usageCgroup, t.usageUsec = t.unitCgroup, now
+	if prevCgroup != t.unitCgroup || now < prevUsec {
+		return 0, 0, false
+	}
+	for _, pid := range tree {
+		p := procs[pid]
+		if prev, seen := m.prevCPU[p.Key()]; !inUnit[pid] && seen && p.CPUTicks() >= prev {
+			outside += p.CPUTicks() - prev
+		}
+	}
+	return now - prevUsec, outside, true
+}
+
+const frozenNote = "frozen by the cgroup freezer"
+
+// setReportFrozen shows a reporting agent whose process is frozen as paused, and
+// puts back what it last reported once it is thawed.
+func setReportFrozen(t *tracked) {
+	shown := t.a.StatusNote == frozenNote
+	switch {
+	case t.a.ExitedAt != nil:
+	case t.frozen:
+		if !shown {
+			t.thawStatus, t.thawNote = t.a.Status, t.a.StatusNote
+		}
+		t.a.Status, t.a.StatusNote = StatusPaused, frozenNote
+	case shown:
+		t.a.Status, t.a.StatusNote = t.thawStatus, t.thawNote
+	}
 }
 
 func kindLabel(k string) string {
@@ -519,12 +603,16 @@ func (m *Monitor) controlsFor(p *procfs.Proc, t *tracked) []string {
 		return nil
 	}
 	var c []string
-	if p.State == 'T' || p.State == 't' {
-		c = append(c, ActResume)
-	} else {
-		c = append(c, ActPause)
+	switch {
+	case t.frozen:
+		// SIGCONT cannot thaw a cgroup, and SIGTERM stays pending in a process
+		// that handles it. Only SIGKILL still takes effect.
+		c = append(c, ActKill)
+	case p.State == 'T' || p.State == 't':
+		c = append(c, ActResume, ActTerminate, ActKill)
+	default:
+		c = append(c, ActPause, ActTerminate, ActKill)
 	}
-	c = append(c, ActTerminate, ActKill)
 	if t.a.TmuxPane != "" {
 		c = append(c, ActFocus)
 	}
@@ -534,6 +622,10 @@ func (m *Monitor) controlsFor(p *procfs.Proc, t *tracked) []string {
 // setProcStatus derives status from scheduler state, CPU and transcript.
 func (m *Monitor) setProcStatus(t *tracked, p *procfs.Proc, now time.Time) {
 	a := &t.a
+	if t.frozen && p.State != 'Z' {
+		a.Status, a.StatusNote = StatusPaused, frozenNote
+		return
+	}
 	switch p.State {
 	case 'T', 't':
 		a.Status, a.StatusNote = StatusPaused, "stopped (SIGSTOP)"

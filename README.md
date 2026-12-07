@@ -101,7 +101,8 @@ The daemon runs as you and can signal your processes, so:
   - The assistant's last turn was text and the tree is quiet: *waiting for your input*.
   - The last turn was a `tool_use` that's gone quiet: *tool pending (approval or long-running)*.
 - **Network detection** reads only agentctl's own network namespace. Containerised agents and traffic sent through an HTTP proxy are invisible to it. Endpoints behind shared CDN IPs, such as OpenAI and Google, are marked `possible` because unrelated traffic to the same IPs can match. Browsers are ignored through `ignore_comms`. If you set that key, it replaces the default list.
-- **Systemd unit** (Linux with cgroup v2) is the service or scope the agent's process is in, and whether the system or a user manager owns it. A unit can be shared: agents started from one terminal or multiplexer may all show the same one. It is information only; the controls act on the agent's process tree, not on the unit.
+- **Systemd unit** (Linux with cgroup v2) is the service or scope the agent's process is in, and whether the system or a user manager owns it. A unit can be shared: agents started from one terminal or multiplexer may all show the same one. For a detected agent whose unit holds nothing but it and its child processes, CPU comes from the unit, which also counts tool processes too short-lived to be seen between refreshes, and the details show the unit's memory. That figure includes file cache, so it differs from the process memory (RSS). The controls act on the agent's process tree, not on the unit.
+- **Frozen** agents (`systemctl freeze` or any other use of the cgroup freezer) show as paused. Only **Kill** is offered for them, because signals cannot thaw a cgroup: thaw it with the tool that froze it.
 - **Pausing** an agent mid-request can make its API stream time out when you resume it.
 
 ## Usage over time

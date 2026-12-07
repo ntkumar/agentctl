@@ -1,6 +1,9 @@
 package systemd
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestUnitFromCgroup(t *testing.T) {
 	const mgr = "/user.slice/user-1000.slice/user@1000.service"
@@ -23,8 +26,13 @@ func TestUnitFromCgroup(t *testing.T) {
 		{"/", "", ""},
 		{"", "", ""},
 	} {
-		if unit, scope := UnitFromCgroup(c.path); unit != c.unit || scope != c.scope {
+		unit, scope, cgroup := UnitFromCgroup(c.path)
+		if unit != c.unit || scope != c.scope {
 			t.Errorf("UnitFromCgroup(%q) = %q, %q; want %q, %q", c.path, unit, scope, c.unit, c.scope)
+		}
+		// the unit's own cgroup is the part of the path that ends in its name
+		if unit == "" && cgroup != "" || unit != "" && (!strings.HasPrefix(c.path, cgroup) || !strings.HasSuffix(cgroup, "/"+unit)) {
+			t.Errorf("UnitFromCgroup(%q) cgroup = %q", c.path, cgroup)
 		}
 	}
 }

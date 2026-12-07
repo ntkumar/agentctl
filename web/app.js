@@ -349,6 +349,7 @@ function renderDrawer() {
     ["id", a.id],
     ["pid", a.pid ? `${a.pid}  (${a.procs} proc${a.procs === 1 ? "" : "s"}, uid ${a.uid})` : null],
     ["unit", a.unit && `${a.unit}  (${a.unit_scope})`],
+    ["unit memory", a.unit_memory && `${fmtBytes(a.unit_memory)}  (includes file cache)`],
     ["started", validTime(a.started_at) ? new Date(a.started_at).toLocaleString() : null],
     ["cwd", a.cwd], ["tty", [a.tty, a.tmux_pane && "tmux " + a.tmux_pane].filter(Boolean).join("  ")],
     ["cmdline", a.cmdline], ["model", a.model],
