@@ -48,11 +48,15 @@ release:
 
     {{ end }}A local control center for AI agents: one dashboard for the coding agents, MCP servers and platform agents running on your machine, with live status, tokens, cost and controls.
 
+    ### Upgrading a Linux service installed with 0.4.0 or earlier
+    The old service file stopped agentctl from reading other processes, so the live view showed no session, tokens or cost. Replacing the binary alone does not fix it: run the installer below with `--service`, which replaces the service file, then `systemctl --user restart agentctl`. This overwrites any changes you made to that file. The fixed service no longer makes the filesystem read-only to the daemon.
+
     ### What's in it
     - **Live dashboard:** finds Claude Code, Codex CLI, Gemini CLI, Aider, OpenCode, Goose and other agent CLIs, plus MCP servers nested under the agent that started them. Shows status (active, waiting for you, idle, paused), CPU, memory, tokens and cost, with sparklines, search, filters, keyboard shortcuts, light and dark themes, and a collapsible activity tray.
     - **Controls:** pause, resume, terminate or kill an agent and its process tree, and focus its tmux pane on Linux. A process is only signalled if its recorded start time still matches, so a reused PID is never hit.
     - **Agents as systemd services (Linux):** when an agent is the main process of one of your own user services, Pause, Resume, Stop and Kill act on the whole service, and `Restart=` does not bring a stopped or killed agent back. Other agents keep the process-tree controls.
     - **systemd and cgroups (Linux, cgroup v2):** the agent details show its unit, frozen agents show as paused, and an agent with a unit to itself gets CPU from that unit, including short-lived tool processes, plus the unit's memory.
+    - **Claude Code background sessions:** listed separately from the session that started them. Pause, Stop and Kill on the original session leave them running, and a forked session's live tokens and cost start from the fork.
     - **Usage over time:** the Usage tab (`u`) charts tokens and cost per day, week or month, stacked by model, rebuilt from your existing Claude Code and Codex transcripts (so it works retroactively), plus what your own agents report from now on. No database.
     - **Week over week:** the Usage tab compares this week so far with the same days last week, per model, and the last full week with the one before.
     - **Platform agents:** report your own agents with the included Python and Go clients (`POST /api/v1/report`).
