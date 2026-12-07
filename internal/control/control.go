@@ -55,8 +55,9 @@ func signalOne(src Procs, pid int, startTicks uint64, sig syscall.Signal) error 
 // SignalTree signals root (verified against rootStart) and, if tree is set,
 // every current descendant. Order matters: for SIGSTOP/SIGTERM/SIGKILL the
 // parent goes first so it cannot respawn children mid-walk; for SIGCONT
-// (reverse=true) children resume before the parent that waits on them.
-func SignalTree(src Procs, root int, rootStart uint64, sig syscall.Signal, tree, reverse bool) error {
+// (reverse=true) children resume before the parent that waits on them. A
+// descendant for which include returns false is left alone, with its subtree.
+func SignalTree(src Procs, root int, rootStart uint64, sig syscall.Signal, tree, reverse bool, include func(*procfs.Proc) bool) error {
 	type target struct {
 		pid   int
 		start uint64
@@ -77,7 +78,7 @@ func SignalTree(src Procs, root int, rootStart uint64, sig syscall.Signal, tree,
 		self := os.Getpid()
 		for i := 0; i < len(targets); i++ {
 			for _, c := range children[targets[i].pid] {
-				if c != self {
+				if c != self && (include == nil || include(procs[c])) {
 					targets = append(targets, target{c, procs[c].StartTicks})
 				}
 			}

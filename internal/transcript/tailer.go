@@ -89,6 +89,14 @@ func NewClaude(path, sessionID, match string, prices *pricing.Table) *Tailer {
 		sess: Session{ID: sessionID, Path: path, Format: "claude", Match: match}}
 }
 
+// SkipUsageBefore keeps responses older than at out of a Claude session's
+// totals. Call it before the first Poll.
+func (t *Tailer) SkipUsageBefore(at time.Time) {
+	if p, ok := t.parser.(*claudeParser); ok {
+		p.since = at
+	}
+}
+
 // NewCodex follows a Codex CLI rollout file.
 func NewCodex(path, match string, prices *pricing.Table) *Tailer {
 	return &Tailer{path: path, parser: newCodexParser(prices),

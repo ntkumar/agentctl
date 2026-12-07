@@ -144,7 +144,7 @@ func (m *Monitor) controlUnit(action, unit string, pid int, start uint64) error 
 			return err
 		}
 		if p := procs[pid]; p != nil && (p.State == 'T' || p.State == 't') {
-			return control.SignalTree(m.sys, pid, start, sigCont, true, true)
+			return control.SignalTree(m.sys, pid, start, sigCont, true, true, ownTree)
 		}
 		return nil
 	case ActTerminate:

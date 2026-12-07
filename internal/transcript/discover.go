@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -66,19 +67,27 @@ func ClaudeSessionFromFDs(targets []string) string {
 	return ""
 }
 
-// ClaudeSessionFromArgs extracts an explicit session id from argv.
+// ClaudeSessionFromArgs extracts the session id argv states explicitly.
+// --session-id names the session itself. --resume does too, unless the session
+// is being forked, when it names the one forked from.
 func ClaudeSessionFromArgs(argv []string) string {
-	for i, a := range argv {
-		for _, flag := range []string{"--resume", "-r", "--session-id"} {
-			if a == flag && i+1 < len(argv) && uuidOnly.MatchString(argv[i+1]) {
-				return argv[i+1]
-			}
-			if v, ok := strings.CutPrefix(a, flag+"="); ok && uuidOnly.MatchString(v) {
-				return v
+	value := func(flags ...string) string {
+		for i, a := range argv {
+			for _, flag := range flags {
+				if a == flag && i+1 < len(argv) && uuidOnly.MatchString(argv[i+1]) {
+					return argv[i+1]
+				}
+				if v, ok := strings.CutPrefix(a, flag+"="); ok && uuidOnly.MatchString(v) {
+					return v
+				}
 			}
 		}
+		return ""
 	}
-	return ""
+	if id := value("--session-id"); id != "" || slices.Contains(argv, "--fork-session") {
+		return id
+	}
+	return value("--resume", "-r")
 }
 
 // FileInfo is a candidate transcript.

@@ -60,6 +60,8 @@ type claudeParser struct {
 	// accounting it into the session. History scans use it so that dedupe can run
 	// across files (see ReplayClaude).
 	collect func(Obs)
+	// since, when set, leaves older responses out of the session's totals.
+	since time.Time
 }
 
 type seenUsage struct {
@@ -196,6 +198,9 @@ func (p *claudeParser) account(l *claudeLine, s *Session) {
 	key := dedupeKey(l)
 	if p.collect != nil {
 		p.collect(Obs{Key: key, Time: l.Timestamp, Model: l.Message.Model, Usage: u})
+		return
+	}
+	if !p.since.IsZero() && l.Timestamp.Before(p.since) {
 		return
 	}
 	st := applyClaudeUsage(p.prices, p.seen, key, l.Message.Model, u)

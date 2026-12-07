@@ -194,3 +194,19 @@ func TestDiscovery(t *testing.T) {
 		t.Fatal("codex fd")
 	}
 }
+
+func TestClaudeSessionFromForkedArgs(t *testing.T) {
+	const other = "99999999-1111-4222-8333-944455556666"
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"claude", "--resume", other, "--fork-session", "--session-id", sid}, sid},
+		{[]string{"claude", "--resume", other, "--fork-session"}, ""},
+		{[]string{"claude", "--resume", other}, other},
+	} {
+		if got := ClaudeSessionFromArgs(tc.argv); got != tc.want {
+			t.Errorf("%v: got %q want %q", tc.argv, got, tc.want)
+		}
+	}
+}

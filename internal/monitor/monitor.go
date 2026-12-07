@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -277,6 +278,9 @@ func (m *Monitor) Tick(now time.Time) {
 	}
 	children := make(map[int][]int, len(procs))
 	for pid, p := range procs {
+		if classify.IsClaudeDaemon(p.Cmdline) {
+			continue // its tree is not part of whatever started it
+		}
 		children[p.PPID] = append(children[p.PPID], pid)
 	}
 
@@ -295,11 +299,14 @@ func (m *Monitor) Tick(now time.Time) {
 			continue
 		}
 		for anc := procs[pid].PPID; anc > 1; {
+			ap := procs[anc]
+			if ap != nil && classify.IsClaudeDaemon(ap.Cmdline) {
+				break // a background session, not part of the one that started the daemon
+			}
 			if ar, ok := classified[anc]; ok && ar.Kind == classify.KindAgent && ar.Name == r.Name {
 				delete(classified, pid)
 				break
 			}
-			ap := procs[anc]
 			if ap == nil {
 				break
 			}
@@ -783,6 +790,11 @@ func (m *Monitor) attach(t *tracked, path, match string) {
 	switch t.tsKind {
 	case "claude":
 		t.tailer = transcript.NewClaude(path, transcript.SessionIDFromPath(path), match, m.o.Prices)
+		if slices.Contains(t.argv, "--fork-session") {
+			// A fork's transcript begins with a copy of the original conversation.
+			// The slack covers boot time being known only to the second.
+			t.tailer.SkipUsageBefore(t.a.StartedAt.Add(-2 * time.Second))
+		}
 	case "codex":
 		t.tailer = transcript.NewCodex(path, match, m.o.Prices)
 	default:
@@ -922,13 +934,13 @@ func (m *Monitor) Control(id, action string, tree bool) error {
 	var err error
 	switch action {
 	case ActPause:
-		err = control.SignalTree(m.sys, pid, start, sigStop, true, false)
+		err = control.SignalTree(m.sys, pid, start, sigStop, true, false, ownTree)
 	case ActResume:
-		err = control.SignalTree(m.sys, pid, start, sigCont, true, true)
+		err = control.SignalTree(m.sys, pid, start, sigCont, true, true, ownTree)
 	case ActTerminate:
-		err = control.SignalTree(m.sys, pid, start, syscall.SIGTERM, tree, false)
+		err = control.SignalTree(m.sys, pid, start, syscall.SIGTERM, tree, false, ownTree)
 	case ActKill:
-		err = control.SignalTree(m.sys, pid, start, syscall.SIGKILL, tree, false)
+		err = control.SignalTree(m.sys, pid, start, syscall.SIGKILL, tree, false, ownTree)
 	case ActFocus:
 		err = control.FocusTmux(env)
 	default:
@@ -940,6 +952,9 @@ func (m *Monitor) Control(id, action string, tree bool) error {
 	}
 	return m.controlled(id, name, summary, err)
 }
+
+// ownTree excludes from an agent's tree what runs independently of it.
+func ownTree(p *procfs.Proc) bool { return !classify.IsClaudeDaemon(p.Cmdline) }
 
 // controlled records the outcome of a control action.
 func (m *Monitor) controlled(id, name, summary string, err error) error {

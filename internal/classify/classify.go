@@ -37,7 +37,7 @@ type Rule struct {
 // DefaultRules covers the common coding-agent CLIs. Extend via config.
 func DefaultRules() []Rule {
 	return []Rule{
-		{Name: "Claude Code", Programs: []string{"claude"}, PathContains: []string{"@anthropic-ai/claude-code"}, Transcript: "claude"},
+		{Name: "Claude Code", Programs: []string{"claude"}, PathContains: []string{"@anthropic-ai/claude-code", "/claude/versions/"}, Transcript: "claude"},
 		{Name: "Codex CLI", Programs: []string{"codex"}, PathContains: []string{"@openai/codex"}, Transcript: "codex"},
 		{Name: "Gemini CLI", Programs: []string{"gemini"}, PathContains: []string{"@google/gemini-cli"}},
 		{Name: "Qwen Code", Programs: []string{"qwen"}, PathContains: []string{"@qwen-code/qwen-code"}},
@@ -133,10 +133,34 @@ func New(extra []Rule) *Classifier {
 	return &Classifier{rules: rules}
 }
 
+// IsClaudeDaemon reports whether argv is Claude Code's background daemon
+// (`claude daemon run`). It is not an agent itself. The sessions it hosts are
+// separate from the one that happened to start it, and outlive it.
+func IsClaudeDaemon(argv []string) bool {
+	toks := ProgramTokens(argv)
+	n := len(toks) // the subcommand follows the program (and script) tokens
+	if n == 0 || len(argv) < n+2 || argv[n] != "daemon" || argv[n+1] != "run" {
+		return false
+	}
+	claude := DefaultRules()[0]
+	return claude.matches(toks, argv)
+}
+
+// isClaudeHelper reports whether argv is one of the processes the daemon keeps
+// around its sessions. They retitle themselves "claude bg-...", which reaches us
+// as one element from /proc and as two words from ps.
+func isClaudeHelper(argv []string) bool {
+	title := argv[0]
+	if len(argv) > 1 {
+		title += " " + argv[1]
+	}
+	return strings.HasPrefix(title, "claude bg-pty-host") || strings.HasPrefix(title, "claude bg-spare")
+}
+
 // Classify returns nil if the process is neither an agent nor an MCP server.
 func (c *Classifier) Classify(argv []string) *Result {
 	toks := ProgramTokens(argv)
-	if len(toks) == 0 {
+	if len(toks) == 0 || IsClaudeDaemon(argv) || isClaudeHelper(argv) {
 		return nil
 	}
 	for _, r := range c.rules {

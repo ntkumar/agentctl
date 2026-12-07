@@ -47,3 +47,26 @@ func TestExtraRulesTakePrecedence(t *testing.T) {
 		t.Fatalf("got %+v", r)
 	}
 }
+
+func TestClaudeBackgroundProcesses(t *testing.T) {
+	c := New(nil)
+	const bin = "/home/u/.local/share/claude/versions/9.9.9"
+	if r := c.Classify([]string{bin, "--session-id", "x"}); r == nil || r.Name != "Claude Code" {
+		t.Fatalf("versioned binary: got %+v", r)
+	}
+	for _, argv := range [][]string{
+		{"claude bg-pty-host", "--bg-pty-host", "/tmp/s", "--", bin},
+		{"claude bg-spare", "--bg-spare", "/tmp/s"},
+		{"claude", "bg-pty-host", "--bg-pty-host", "/tmp/s", "--", bin}, // as ps shows it
+		{"claude", "bg-spare", "--bg-spare", "/tmp/s"},
+		{"/home/u/.local/bin/claude", "daemon", "run"},
+		{"node", "/x/@anthropic-ai/claude-code/cli.js", "daemon", "run"},
+	} {
+		if r := c.Classify(argv); r != nil {
+			t.Errorf("%v: got %+v, want no agent", argv, r)
+		}
+	}
+	if IsClaudeDaemon([]string{"claude", "-p", "daemon", "run"}) || IsClaudeDaemon([]string{"dockerd", "daemon", "run"}) {
+		t.Error("not Claude Code's daemon")
+	}
+}
