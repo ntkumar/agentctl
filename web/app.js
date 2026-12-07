@@ -846,6 +846,8 @@ async function loadUsage() {
 function setView(v) {
   if (v === ui.view) return;
   ui.view = v;
+  // Per tab, so a reload stays here while a newly opened dashboard starts on Live.
+  try { sessionStorage.setItem("agentctl.view", v); } catch (_) { /* ignore */ }
   const usage = v === "usage";
   if (ui.selected) select(null);
   $("tabLive").classList.toggle("on", !usage); $("tabLive").setAttribute("aria-pressed", String(!usage));
@@ -878,6 +880,9 @@ async function main() {
   $("tabLive").addEventListener("click", () => setView("live"));
   $("tabUsage").addEventListener("click", () => setView("usage"));
   if (ui.state) applyState(ui.state);
+  let view = null;
+  try { view = sessionStorage.getItem("agentctl.view"); } catch (_) { /* ignore */ }
+  if (view === "usage") setView(view);
   for (const id of ["filter", "showExited", "showMcp"]) $(id).addEventListener("input", () => ui.state && renderBoard());
   $("sort").addEventListener("change", (ev) => { ui.sort = ev.target.value; if (ui.state) renderBoard(); });
   $("feedType").addEventListener("change", renderFeed);
