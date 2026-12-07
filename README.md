@@ -2,6 +2,12 @@
 
 A local control center for every AI agent running on your machine. One static Go binary (stdlib only, no dependencies) that serves a live dashboard on `127.0.0.1`.
 
+![The Live tab: cards for two Claude Code sessions, a Codex CLI, a Gemini CLI and a platform agent, with status, CPU, tokens, cost and an activity feed](docs/images/live.png)
+
+![The Usage tab: tokens per day for the last 30 days, stacked by model, with a week-over-week comparison](docs/images/usage.png)
+
+*Screenshots show invented demo data. Tokens and cost come from Claude Code and Codex CLI transcripts and from agents that report to the API; Gemini CLI shows status, CPU, memory and connections. Codex cost shows `n/a` until you add prices to your config.*
+
 | What it finds | How |
 |---|---|
 | **Coding-agent CLIs**: Claude Code, Codex CLI, Gemini CLI, Qwen Code, Copilot CLI, Aider, Cursor Agent, OpenCode, Amp, Goose | `/proc` scan, matched on argv[0] or the script an interpreter (node, bun, python -m, uvx, npx) runs |
