@@ -61,7 +61,7 @@ with AgentctlReporter("support-triage-7", name="Support triage", model="claude-s
 ```
 
 ```go
-r, _ := agentctl.NewReporter(agentctl.Options{ID: "uw-risk-2", Model: "claude-haiku-4-5",
+r, _ := agentctl.NewReporter(agentctl.Options{ID: "nightly-summarizer-2", Model: "claude-haiku-4-5",
 	Meta: map[string]string{"tenant": "northwind"}})   // clients/go/agentctl
 go r.Run(ctx)                                          // sends done=true when ctx ends
 r.AddUsage(agentctl.Usage{Input: 3200, Output: 410})
