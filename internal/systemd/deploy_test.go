@@ -18,7 +18,7 @@ func TestShippedUnitCanInspectProcesses(t *testing.T) {
 		if !ok || strings.HasPrefix(key, "#") {
 			continue
 		}
-		for _, prefix := range []string{"Protect", "Private", "ReadOnly", "ReadWrite", "Inaccessible", "Bind", "TemporaryFileSystem", "MountAPIVFS", "RootDirectory", "RootImage"} {
+		for _, prefix := range []string{"Protect", "Private", "ProcSubset", "ReadOnly", "ReadWrite", "Inaccessible", "Bind", "TemporaryFileSystem", "MountAPIVFS", "RootDirectory", "RootImage"} {
 			if strings.HasPrefix(key, prefix) {
 				t.Errorf("%s= needs a namespace that hides other processes' details", key)
 			}

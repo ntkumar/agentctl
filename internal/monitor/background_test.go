@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ntkumar/agentctl/internal/classify"
+	"github.com/ntkumar/agentctl/internal/netwatch"
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/procfs"
 	"github.com/ntkumar/agentctl/internal/sysproc"
@@ -59,6 +60,15 @@ func (s bgSource) OpenFiles(pid int) []string {
 	return nil
 }
 
+// LLMConns reports a model connection from the daemon and from each helper.
+func (s bgSource) LLMConns(*netwatch.Watcher, map[int]*procfs.Proc, func(*procfs.Proc) bool) (map[int][]netwatch.Conn, error) {
+	conns := map[int][]netwatch.Conn{}
+	for _, pid := range []int{910002, 910003, 910004, 910005} {
+		conns[pid] = []netwatch.Conn{{Host: "api.anthropic.com", Remote: "192.0.2.1:443"}}
+	}
+	return conns, nil
+}
+
 func TestBackgroundSessionsAreSeparateAgents(t *testing.T) {
 	home, cwd := t.TempDir(), "/work/proj"
 	dir := filepath.Join(home, ".claude", "projects", "-work-proj")
@@ -83,7 +93,7 @@ func TestBackgroundSessionsAreSeparateAgents(t *testing.T) {
 	for _, original := range []bool{true, false} {
 		m, err := New(Options{
 			Sys: bgSource{sysproc.NewUnsupported(""), cwd, original}, Home: home, Interval: time.Second,
-			Classifier: classify.New(nil), Prices: pricing.NewTable(nil), ExitedRetention: time.Minute,
+			Classifier: classify.New(nil), Net: &netwatch.Watcher{}, Prices: pricing.NewTable(nil), ExitedRetention: time.Minute,
 			ReportTimeout: time.Minute, Hub: NewHub(100), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 		if err != nil {
@@ -103,6 +113,9 @@ func TestBackgroundSessionsAreSeparateAgents(t *testing.T) {
 		}
 		for pid, sid := range want {
 			a := byPID[pid]
+			if len(a.Conns) != 0 {
+				t.Errorf("original=%v pid %d: credited with the daemon's connections %v", original, pid, a.Conns)
+			}
 			if a.Session == nil || a.Session.ID != sid || a.Session.Requests != 1 {
 				t.Errorf("original=%v pid %d: session %+v, want %s with 1 request", original, pid, a.Session, sid)
 			}

@@ -323,12 +323,21 @@ func (m *Monitor) Tick(now time.Time) {
 				}
 			}
 			p := procs[anc]
-			if p == nil {
-				return 0
+			if p == nil || classify.IsClaudeDaemon(p.Cmdline) {
+				return 0 // what the daemon runs belongs to nothing above it
 			}
 			anc = p.PPID
 		}
 		return 0
+	}
+	// daemonOwned: the Claude daemon, or a helper of it outside any session.
+	daemonOwned := func(pid int) bool {
+		for p := procs[pid]; p != nil && p.PID > 1; p = procs[p.PPID] {
+			if classify.IsClaudeDaemon(p.Cmdline) {
+				return true
+			}
+		}
+		return false
 	}
 
 	// Report agents that declared a PID own that PID's subtree.
@@ -369,6 +378,8 @@ func (m *Monitor) Tick(now time.Time) {
 			}
 			if owner := nearest(pid, classify.KindAgent, classify.KindMCP); owner != 0 {
 				connsByPID[owner] = append(connsByPID[owner], cs...)
+			} else if daemonOwned(pid) {
+				continue
 			} else if rt := nearestReport(pid); rt != nil {
 				reportConns[rt] = append(reportConns[rt], cs...)
 			} else if !m.ignore[p.Comm] {
