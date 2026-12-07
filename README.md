@@ -6,7 +6,7 @@ A local control center for every AI agent running on your machine. One static Go
 
 ![The Usage tab: tokens per day for the last 30 days, stacked by model, with a week-over-week comparison](docs/images/usage.png)
 
-*Screenshots show invented demo data. Tokens and cost come from Claude Code and Codex CLI transcripts and from agents that report to the API; Gemini CLI shows status, CPU, memory and connections. Codex cost shows `n/a` until you add prices to your config.*
+*Screenshots show invented demo data, in the dark and light themes. Tokens and cost come from Claude Code and Codex CLI transcripts and from agents that report to the API; Gemini CLI shows status, CPU, memory and connections. Codex cost shows `n/a` until you add prices to your config.*
 
 | What it finds | How |
 |---|---|
