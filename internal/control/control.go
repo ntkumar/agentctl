@@ -38,7 +38,7 @@ func signalOne(src Procs, pid int, startTicks uint64, sig syscall.Signal) error 
 	if err != nil {
 		return err
 	}
-	defer p.Release()
+	defer func() { _ = p.Release() }()
 	st, err := src.StartTicks(pid)
 	if err != nil || st != startTicks {
 		return ErrStale

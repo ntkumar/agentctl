@@ -201,7 +201,7 @@ func (r *Reporter) post(ctx context.Context, body any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("agentctl: report: %s", resp.Status)
 	}

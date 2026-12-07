@@ -262,7 +262,7 @@ func TestPSAgainstRealTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	found := false
 	for _, n := range ps.OpenFiles(os.Getpid()) {
 		found = found || strings.HasSuffix(n, "held-open.jsonl")

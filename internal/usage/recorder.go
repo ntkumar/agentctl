@@ -328,7 +328,7 @@ func (r *Recorder) compact() error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	defer func() { _ = os.Remove(tmp.Name()) }() // no-op after a successful rename
 	_, werr := tmp.Write(buf.Bytes())
 	if err := errors.Join(werr, tmp.Sync(), tmp.Close()); err != nil {
 		return err

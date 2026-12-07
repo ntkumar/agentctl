@@ -157,7 +157,7 @@ func LoadOrCreateToken(path string) (string, error) {
 			return "", err
 		}
 		if _, err := f.WriteString(tok + "\n"); err != nil {
-			f.Close()
+			_ = f.Close()
 			return "", err
 		}
 		return tok, f.Close()

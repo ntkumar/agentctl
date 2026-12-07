@@ -124,7 +124,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	// Reporting agents leave no transcript, so what their reports add is saved here.
 	var reports *usage.Recorder

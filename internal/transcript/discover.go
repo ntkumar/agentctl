@@ -199,7 +199,7 @@ func (x *CodexIndex) sessionCwd(path string) string {
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
 	for i := 0; i < 5 && sc.Scan(); i++ {

@@ -55,7 +55,7 @@ func do(t *testing.T, method, url, host, auth, body string) *http.Response {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { res.Body.Close() })
+	t.Cleanup(func() { _ = res.Body.Close() })
 	return res
 }
 
@@ -174,7 +174,7 @@ func TestStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("stream: %d %s", res.StatusCode, res.Header.Get("Content-Type"))
 	}
@@ -185,7 +185,7 @@ func TestStream(t *testing.T) {
 	sc := bufio.NewScanner(res.Body)
 	sc.Buffer(make([]byte, 1<<20), 4<<20)
 	var sawState, sawEvent bool
-	for sc.Scan() && !(sawState && sawEvent) {
+	for sc.Scan() && (!sawState || !sawEvent) {
 		line := sc.Text()
 		if line == "event: state" {
 			sawState = true

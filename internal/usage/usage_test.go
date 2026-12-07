@@ -19,7 +19,7 @@ func put(t *testing.T, path string, lines ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	for _, l := range lines {
 		if _, err := f.WriteString(l + "\n"); err != nil {
 			t.Fatal(err)

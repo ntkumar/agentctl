@@ -84,7 +84,7 @@ func ReadTCP(root string) (map[uint64]tcpEntry, error) {
 			continue
 		}
 		err = parseTCP(f, out)
-		f.Close()
+		_ = f.Close()
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}

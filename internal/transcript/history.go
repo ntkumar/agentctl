@@ -47,7 +47,7 @@ func ParseUsageFile(path, format string, prices *pricing.Table) (obs []Obs, recs
 	if err != nil {
 		return nil, nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var parser lineParser
 	var keep func([]byte) bool

@@ -16,7 +16,7 @@ func write(t *testing.T, path string, lines ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	for _, l := range lines {
 		if _, err := f.WriteString(l + "\n"); err != nil {
 			t.Fatal(err)
@@ -96,9 +96,16 @@ func TestTailerPartialLinesAndTruncation(t *testing.T) {
 	if evs, _ := tl.Poll(1 << 20); len(evs) != 0 {
 		t.Fatalf("partial line produced events: %+v", evs)
 	}
-	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-	_, _ = f.WriteString(full[half:])
-	f.Close()
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(full[half:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if evs, _ := tl.Poll(1 << 20); len(evs) != 1 || evs[0].Summary != "fix the failing test" {
 		t.Fatalf("completed line: %+v", evs)
 	}

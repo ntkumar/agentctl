@@ -167,8 +167,12 @@ func TestPartialLineAndCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString(`{"t":"2026-12-01T1`) // crash mid-write
-	f.Close()
+	if _, err := f.WriteString(`{"t":"2026-12-01T1`); err != nil { // crash mid-write
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	r = open(t, p)
 	want(t, r, 500, 500e-6)
