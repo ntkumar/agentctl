@@ -48,6 +48,26 @@ To run it as a systemd user service, see `deploy/agentctl.service`.
 
 Flags: `-addr`, `-config` (default `~/.config/agentctl/config.json`), `-token-file`, `-no-net`, `-proc`, `-v`. All config keys are optional; see `deploy/config.example.json`. Unknown keys are rejected.
 
+## Agents as systemd services
+
+When a detected or reporting agent is the **main process** of a `.service` run by your own user manager (not agentctl's own), its controls act on the whole service:
+
+| Button | What runs (`systemctl --user …`) |
+|---|---|
+| Pause / Resume | `freeze` / `thaw` |
+| Stop | `stop` |
+| Kill | `stop`, then `kill --signal=SIGKILL`, so that `Restart=` cannot bring it back |
+
+A frozen service is thawed before it is stopped or killed. Stopping ends everything in the service, and agentctl does not start units again. A temporary unit disappears once it has stopped, except that one which ends as failed (as after Kill) stays listed unless it was started with `--collect`.
+
+Everything else keeps the process-tree signals: agents in a terminal or multiplexer, in scopes, in system services, or started by a wrapper script that does not `exec` them. To start an agent as its own service:
+
+```sh
+systemd-run --user --pty --same-dir --collect --unit=my-agent claude
+```
+
+The service gets the user manager's environment, not your shell's, so variables you exported there are missing unless you pass them with `--setenv`.
+
 ## Platform agents
 
 ```python
@@ -101,8 +121,8 @@ The daemon runs as you and can signal your processes, so:
   - The assistant's last turn was text and the tree is quiet: *waiting for your input*.
   - The last turn was a `tool_use` that's gone quiet: *tool pending (approval or long-running)*.
 - **Network detection** reads only agentctl's own network namespace. Containerised agents and traffic sent through an HTTP proxy are invisible to it. Endpoints behind shared CDN IPs, such as OpenAI and Google, are marked `possible` because unrelated traffic to the same IPs can match. Browsers are ignored through `ignore_comms`. If you set that key, it replaces the default list.
-- **Systemd unit** (Linux with cgroup v2) is the service or scope the agent's process is in, and whether the system or a user manager owns it. A unit can be shared: agents started from one terminal or multiplexer may all show the same one. For a detected agent whose unit holds nothing but it and its child processes, CPU comes from the unit, which also counts tool processes too short-lived to be seen between refreshes, and the details show the unit's memory. That figure includes file cache, so it differs from the process memory (RSS). The controls act on the agent's process tree, not on the unit.
-- **Frozen** agents (`systemctl freeze` or any other use of the cgroup freezer) show as paused. Signals cannot thaw a cgroup, so thaw it with the tool that froze it. Until then only **Kill** is offered, and not for a `.service`: systemd can get stuck if a frozen service with `Restart=` is killed.
+- **Systemd unit** (Linux with cgroup v2) is the service or scope the agent's process is in, and whether the system or a user manager owns it. A unit can be shared: agents started from one terminal or multiplexer may all show the same one. For a detected agent whose unit holds nothing but it and its child processes, CPU comes from the unit, which also counts tool processes too short-lived to be seen between refreshes, and the details show the unit's memory. That figure includes file cache, so it differs from the process memory (RSS). The controls act on the agent's process tree, except as described under [Agents as systemd services](#agents-as-systemd-services).
+- **Frozen** agents (`systemctl freeze` or any other use of the cgroup freezer) show as paused. Except for an agent controlled as a service (below), signals cannot thaw a cgroup, so thaw it with the tool that froze it. Until then only **Kill** is offered, and not for a `.service`: systemd can get stuck if a frozen service with `Restart=` is killed.
 - **Pausing** an agent mid-request can make its API stream time out when you resume it.
 
 ## Usage over time

@@ -1,19 +1,24 @@
 package monitor
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ntkumar/agentctl/internal/classify"
+	"github.com/ntkumar/agentctl/internal/control"
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/procfs"
 	"github.com/ntkumar/agentctl/internal/sysproc"
+	"github.com/ntkumar/agentctl/internal/systemd"
 )
 
 // unitSource is two fake processes whose cgroups the test controls.
@@ -202,4 +207,152 @@ func TestAgentsShowTheirSystemdUnit(t *testing.T) {
 	m.Tick(time.Now())
 	check(proc, "moved.service", "user")
 	check(report, "", "")
+}
+
+// fakeSystemctl records the calls and says main is every unit's main process.
+type fakeSystemctl struct {
+	main   int
+	calls  []string
+	onCall func(verb string) error
+}
+
+func (f *fakeSystemctl) run(_ context.Context, args ...string) ([]byte, error) {
+	if args[0] == "show" {
+		return []byte(fmt.Sprintf("%d\n", f.main)), nil
+	}
+	f.calls = append(f.calls, strings.Join(args, " "))
+	if f.onCall != nil {
+		return nil, f.onCall(args[0])
+	}
+	return nil, nil
+}
+
+func TestUnitControls(t *testing.T) {
+	user := fmt.Sprintf("/user.slice/user-x.slice/user@%d.service/app.slice/", uint32(os.Getuid()))
+	unit := user + "own.service"
+	root := t.TempDir()
+	src := unitSource{sysproc.NewUnsupported(""), map[int]string{900001: unit}, map[int]bool{}}
+	ctl := &fakeSystemctl{main: 900001}
+	m, hub := newUnitMonitor(t, src, root)
+	m.o.Units = systemd.NewManager(ctl.run)
+	freeze := func(v string) {
+		putCgroup(t, root, unit, "cgroup.events", "frozen "+v+"\n")
+		putCgroup(t, root, unit, "cgroup.freeze", v+"\n")
+	}
+	freeze("0")
+	now := time.Now()
+	pass := func() Agent {
+		t.Helper()
+		now = now.Add(time.Minute)
+		m.Tick(now)
+		m.resolveUnits(context.Background(), now)
+		a := find(hub.Latest(), func(a Agent) bool { return a.Name == "unitfake" })
+		if a == nil {
+			t.Fatal("agent not found")
+		}
+		return *a
+	}
+	do := func(action string, want ...string) {
+		t.Helper()
+		id := pass().ID
+		ctl.calls = nil
+		if err := m.Control(id, action, false); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		if !slices.Equal(ctl.calls, want) {
+			t.Fatalf("%s ran %q, want %q", action, ctl.calls, want)
+		}
+	}
+
+	if a := pass(); !a.UnitControl || !slices.Equal(a.Controls, []string{ActPause, ActTerminate, ActKill}) {
+		t.Fatalf("main process of a user service: %+v", a)
+	}
+	do(ActPause, "freeze -- own.service")
+	do(ActTerminate, "stop --no-block -- own.service")
+	do(ActKill, "stop --no-block -- own.service", "kill --signal=SIGKILL -- own.service")
+
+	freeze("1")
+	if a := pass(); a.Status != StatusPaused || !slices.Equal(a.Controls, []string{ActResume, ActTerminate, ActKill}) {
+		t.Fatalf("frozen service: %+v", a)
+	}
+	ctl.onCall = func(verb string) error {
+		if verb == "thaw" {
+			freeze("0")
+		}
+		return nil
+	}
+	do(ActResume, "thaw -- own.service")
+	freeze("1")
+	do(ActKill, "thaw -- own.service", "stop --no-block -- own.service", "kill --signal=SIGKILL -- own.service")
+
+	// Frozen through a parent: thawing the unit would not help.
+	freeze("0")
+	putCgroup(t, root, unit, "cgroup.events", "frozen 1\n")
+	if a := pass(); len(a.Controls) != 0 {
+		t.Fatalf("frozen through a parent: %+v", a)
+	}
+	freeze("0")
+
+	// A failed stop never leads to a kill; a kill with nothing left is success.
+	ctl.onCall = func(verb string) error {
+		if verb == "stop" {
+			return errors.New("refused")
+		}
+		return nil
+	}
+	id := pass().ID
+	ctl.calls = nil
+	if err := m.Control(id, ActKill, true); err == nil || len(ctl.calls) != 1 {
+		t.Fatalf("kill after a failed stop: %v %q", err, ctl.calls)
+	}
+	ctl.onCall = func(verb string) error {
+		if verb == "kill" {
+			ctl.main = 0
+			return errors.New("not loaded")
+		}
+		return nil
+	}
+	if err := m.Control(pass().ID, ActKill, true); err != nil {
+		t.Fatalf("kill of an already stopped unit: %v", err)
+	}
+
+	// The identity is checked again when the action runs, not only when offered.
+	ctl.onCall, ctl.main = nil, 900001
+	id = pass().ID
+	ctl.main, ctl.calls = 4, nil
+	if err := m.Control(id, ActTerminate, false); !errors.Is(err, control.ErrStale) || len(ctl.calls) != 0 {
+		t.Fatalf("no longer the main process: %v %q", err, ctl.calls)
+	}
+	ctl.main = 900001
+	src.cgroups[900001] = user + "other.service"
+	if err := m.Control(id, ActTerminate, false); !errors.Is(err, control.ErrStale) || len(ctl.calls) != 0 {
+		t.Fatalf("moved to another unit: %v %q", err, ctl.calls)
+	}
+}
+
+// Only the main process of one of the user's own services is controlled as one.
+func TestUnitsNotControlled(t *testing.T) {
+	user := fmt.Sprintf("/user.slice/user-x.slice/user@%d.service/app.slice/", uint32(os.Getuid()))
+	for name, c := range map[string]struct {
+		cgroup, self string
+		main         int
+	}{
+		"not the main process": {user + "term.service", "", 4},
+		"a scope":              {user + "term.scope", "", 900001},
+		"a system service":     {"/system.slice/x.service", "", 900001},
+		"another user":         {"/user.slice/u.slice/user@12345.service/app.slice/x.service", "", 900001},
+		"agentctl's own unit":  {user + "agentctl.service", "agentctl.service", 900001},
+	} {
+		src := unitSource{sysproc.NewUnsupported(""), map[int]string{900001: c.cgroup}, map[int]bool{}}
+		m, hub := newUnitMonitor(t, src, t.TempDir())
+		m.o.Units = systemd.NewManager((&fakeSystemctl{main: c.main}).run)
+		m.selfUnit = c.self
+		m.Tick(time.Now())
+		m.resolveUnits(context.Background(), time.Now())
+		m.Tick(time.Now())
+		a := find(hub.Latest(), func(a Agent) bool { return a.Name == "unitfake" })
+		if a == nil || a.UnitControl {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
 }

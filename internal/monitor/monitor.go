@@ -67,9 +67,10 @@ type Agent struct {
 	User         uint32              `json:"uid"`
 	TTY          string              `json:"tty,omitempty"`
 	TmuxPane     string              `json:"tmux_pane,omitempty"`
-	Unit         string              `json:"unit,omitempty"`        // systemd service or scope (Linux)
-	UnitScope    string              `json:"unit_scope,omitempty"`  // system | user
-	UnitMemory   uint64              `json:"unit_memory,omitempty"` // bytes incl. file cache; only for a unit of the agent's own
+	Unit         string              `json:"unit,omitempty"`         // systemd service or scope (Linux)
+	UnitScope    string              `json:"unit_scope,omitempty"`   // system | user
+	UnitMemory   uint64              `json:"unit_memory,omitempty"`  // bytes incl. file cache; only for a unit of the agent's own
+	UnitControl  bool                `json:"unit_control,omitempty"` // controls act on the whole unit
 	StartedAt    time.Time           `json:"started_at"`
 	ExitedAt     *time.Time          `json:"exited_at,omitempty"`
 	Status       string              `json:"status"`
@@ -111,9 +112,10 @@ type State struct {
 
 // Options configures a Monitor.
 type Options struct {
-	CgroupRoot      string         // cgroup v2 mount; default systemd.DefaultCgroupRoot
-	ProcRoot        string         // Linux procfs mount; ignored elsewhere
-	Sys             sysproc.Source // nil selects the source for the running OS
+	CgroupRoot      string           // cgroup v2 mount; default systemd.DefaultCgroupRoot
+	Units           *systemd.Manager // default systemd.UserManager(); nil if there is no systemctl
+	ProcRoot        string           // Linux procfs mount; ignored elsewhere
+	Sys             sysproc.Source   // nil selects the source for the running OS
 	Home            string
 	Interval        time.Duration
 	Classifier      *classify.Classifier
@@ -147,6 +149,12 @@ type tracked struct {
 	usageUsec   uint64
 	thawStatus  string // a reporting agent's status from before it was frozen
 	thawNote    string
+
+	unitEligible bool   // the unit is one agentctl may control
+	mainOf       string // unit this process was confirmed to be the main process of
+	askedUnit    string // last unit asked about, and when
+	askedAt      time.Time
+	stopped      bool // stopped by a signal, as of the last pass
 }
 
 // Monitor owns all discovery state. Exported methods are goroutine-safe.
@@ -154,6 +162,7 @@ type Monitor struct {
 	o        Options
 	sys      sysproc.Source
 	selfPID  int
+	selfUnit string // agentctl's own systemd unit, which it never controls
 	uid      uint32
 	bootTime time.Time
 	ignore   map[string]bool
@@ -176,6 +185,9 @@ func New(o Options) (*Monitor, error) {
 	}
 	if o.CgroupRoot == "" {
 		o.CgroupRoot = systemd.DefaultCgroupRoot
+	}
+	if o.Units == nil {
+		o.Units = systemd.UserManager()
 	}
 	if o.Hub == nil || o.Classifier == nil || o.Prices == nil {
 		return nil, errors.New("monitor: Hub, Classifier and Prices are required")
@@ -202,8 +214,10 @@ func New(o Options) (*Monitor, error) {
 	for _, c := range o.IgnoreComms {
 		ig[c] = true
 	}
+	selfUnit, _, _ := systemd.UnitFromCgroup(o.Sys.Cgroup(os.Getpid()))
 	return &Monitor{
-		o: o, sys: o.Sys, notice: notice, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
+		selfUnit: selfUnit,
+		o:        o, sys: o.Sys, notice: notice, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
 		codexIdx: transcript.NewCodexIndex(), kick: make(chan struct{}, 1),
 		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{},
 	}, nil
@@ -213,7 +227,11 @@ func New(o Options) (*Monitor, error) {
 func (m *Monitor) Run(ctx context.Context) {
 	t := time.NewTicker(m.o.Interval)
 	defer t.Stop()
-	m.Tick(time.Now())
+	pass := func() {
+		m.Tick(time.Now())
+		m.resolveUnits(ctx, time.Now()) // after Tick: it runs systemctl
+	}
+	pass()
 	for {
 		select {
 		case <-ctx.Done():
@@ -221,7 +239,7 @@ func (m *Monitor) Run(ctx context.Context) {
 		case <-t.C:
 		case <-m.kick:
 		}
-		m.Tick(time.Now())
+		pass()
 	}
 }
 
@@ -452,6 +470,7 @@ func (m *Monitor) Tick(now time.Time) {
 		}
 		t.a.Conns = dedupeConns(reportConns[t])
 		t.a.Unit, t.a.UnitScope, t.unitCgroup, t.frozen = "", "", "", false
+		t.unitEligible, t.a.UnitControl = false, false
 		if t.a.ExitedAt == nil && now.Sub(t.lastSeen) > m.o.ReportTimeout {
 			t.a.Status, t.a.StatusNote = StatusStale, "no heartbeat for "+now.Sub(t.lastSeen).Round(time.Second).String()
 		}
@@ -479,7 +498,7 @@ func (m *Monitor) Tick(now time.Time) {
 			x := now
 			t.a.ExitedAt, t.a.Status, t.a.StatusNote = &x, StatusExited, ""
 			t.a.CPU, t.a.Conns, t.a.Controls, t.tailer = 0, nil, nil, nil
-			t.a.UnitMemory = 0
+			t.a.UnitMemory, t.a.UnitControl = 0, false
 			m.emit(t, "lifecycle", "exited", now, false)
 		case t.a.Source == "report" && t.a.ExitedAt == nil && !t.frozen && now.Sub(t.lastSeen) > 15*time.Minute:
 			x := now
@@ -506,6 +525,7 @@ func (m *Monitor) setUnit(t *tracked, pid int) {
 	cgroup := m.sys.Cgroup(pid)
 	t.a.Unit, t.a.UnitScope, t.unitCgroup = systemd.UnitFromCgroup(cgroup)
 	t.frozen = systemd.Frozen(m.o.CgroupRoot, cgroup)
+	t.unitEligible = m.eligibleUnit(cgroup)
 }
 
 // ownUnitUsage accounts for an agent whose unit holds nothing but the agent and
@@ -606,8 +626,14 @@ func dedupeConns(cs []netwatch.Conn) []netwatch.Conn {
 }
 
 func (m *Monitor) controlsFor(p *procfs.Proc, t *tracked) []string {
+	t.a.UnitControl = false
 	if !m.canInspect(p) || p.State == 'Z' || p.PID == 1 {
 		return nil
+	}
+	t.stopped = p.State == 'T' || p.State == 't'
+	if t.managed() {
+		t.a.UnitControl = true
+		return unitControls(t, t.stopped, m.o.CgroupRoot)
 	}
 	var c []string
 	switch {
@@ -870,9 +896,18 @@ func (m *Monitor) Control(id, action string, tree bool) error {
 		allowed = allowed || c == action
 	}
 	pid, start, env, name := t.a.PID, t.startTicks, t.env, t.a.Name
+	unit := ""
+	if t.a.UnitControl && action != ActFocus {
+		unit = t.a.Unit
+	}
 	m.mu.Unlock()
 	if !allowed || pid <= 1 || pid == m.selfPID {
 		return ErrNotAllowed
+	}
+
+	if unit != "" {
+		err := m.controlUnit(action, unit, pid, start)
+		return m.controlled(id, name, action+" (unit "+unit+")", err)
 	}
 
 	// The unit may have been frozen since the last pass.
@@ -903,6 +938,11 @@ func (m *Monitor) Control(id, action string, tree bool) error {
 	if tree && (action == ActTerminate || action == ActKill) {
 		summary += " (process tree)"
 	}
+	return m.controlled(id, name, summary, err)
+}
+
+// controlled records the outcome of a control action.
+func (m *Monitor) controlled(id, name, summary string, err error) error {
 	if err != nil {
 		summary += " failed: " + err.Error()
 	}

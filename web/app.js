@@ -131,13 +131,23 @@ const ACTIONS = {
   kill:      { label: "Kill",   icon: "✕", tip: "Force-kill the agent and every child process (SIGKILL).", danger: true },
   focus:     { label: "Focus",  icon: "⌖", tip: "Switch tmux to this agent's pane." },
 };
+// For an agent that is the main process of its own user service (unit_control).
+const UNIT_TIPS = {
+  pause: "Freeze the whole unit (systemctl --user freeze).",
+  resume: "Thaw the unit and continue where it left off.",
+  terminate: "Stop the whole unit (systemctl --user stop).",
+  kill: "Stop the unit and SIGKILL everything in it.",
+};
 const DONE = { pause: "Paused", resume: "Resumed", terminate: "Stop signal sent to", kill: "Killed", focus: "Focused" };
 
 async function act(agent, action) {
-  if (action === "kill" && !(await confirmDialog(`Kill ${agent.name}?`,
-    `Sends SIGKILL to pid ${agent.pid} and its entire process tree.\nUnsaved agent state will be lost.`, "Kill"))) return;
-  if (action === "terminate" && !(await confirmDialog(`Stop ${agent.name}?`,
-    `Sends SIGTERM to pid ${agent.pid}. The agent may take a moment to exit.`, "Stop"))) return;
+  const unit = agent.unit_control && agent.unit;
+  if (action === "kill" && !(await confirmDialog(`Kill ${agent.name}?`, unit
+    ? `Stops ${unit} and sends SIGKILL to everything in it. It is not restarted, and agentctl cannot start it again.\nUnsaved agent state will be lost.`
+    : `Sends SIGKILL to pid ${agent.pid} and its entire process tree.\nUnsaved agent state will be lost.`, "Kill"))) return;
+  if (action === "terminate" && !(await confirmDialog(`Stop ${agent.name}?`, unit
+    ? `Stops ${unit}, ending everything in it. It is not restarted, and agentctl cannot start it again.`
+    : `Sends SIGTERM to pid ${agent.pid}. The agent may take a moment to exit.`, "Stop"))) return;
   try {
     await api(`/api/v1/agents/${encodeURIComponent(agent.id)}/control`, { action, tree: action === "kill" });
     toast(`${DONE[action]} ${agent.name}`, "ok");
@@ -151,7 +161,7 @@ function actionButtons(a, full) {
   return h("div", { class: full ? "actions" : "acts" }, acts.map((c) => {
     const d = ACTIONS[c] || { label: c, icon: "", tip: c };
     return h("button", {
-      class: "btn small" + (d.danger ? " danger" : ""), title: d.tip, type: "button",
+      class: "btn small" + (d.danger ? " danger" : ""), title: (a.unit_control && UNIT_TIPS[c]) || d.tip, type: "button",
       onclick: (ev) => { ev.stopPropagation(); act(a, c); },
     }, d.icon + " " + d.label);
   }));

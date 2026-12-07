@@ -90,3 +90,10 @@ func Members(root, cgroup string) []int {
 	})
 	return pids
 }
+
+// SelfFrozen reports whether the cgroup was asked to freeze itself. A cgroup
+// that is Frozen without this was frozen through an ancestor, and thawing it
+// alone does nothing.
+func SelfFrozen(root, cgroup string) bool {
+	return strings.TrimSpace(read(root, cgroup, "cgroup.freeze")) == "1"
+}
