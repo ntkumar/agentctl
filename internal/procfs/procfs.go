@@ -279,3 +279,18 @@ func splitNul(b []byte) []string {
 	}
 	return out
 }
+
+// Cgroup returns the process's cgroup v2 path, or "" if it cannot be read or the
+// system has no unified hierarchy.
+func Cgroup(root string, pid int) string {
+	b, err := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if path, ok := strings.CutPrefix(line, "0::"); ok {
+			return path
+		}
+	}
+	return ""
+}

@@ -22,6 +22,7 @@ func (l *Linux) BootTime() (time.Time, error)        { return procfs.BootTime(l.
 func (l *Linux) Scan() (map[int]*procfs.Proc, error) { return procfs.Scan(l.Root) }
 func (l *Linux) StartTicks(pid int) (uint64, error)  { return procfs.StartTicksOf(l.Root, pid) }
 func (l *Linux) Environ(pid int) map[string]string   { return procfs.Environ(l.Root, pid) }
+func (l *Linux) Cgroup(pid int) string               { return procfs.Cgroup(l.Root, pid) }
 func (l *Linux) OpenFiles(pid int) []string {
 	return procfs.NonStdTargets(procfs.FDTargets(l.Root, pid))
 }

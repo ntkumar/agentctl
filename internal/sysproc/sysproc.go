@@ -3,7 +3,7 @@
 // monitor is independent of /proc (Linux) versus ps/lsof (macOS).
 //
 // The calls are shaped by cost. Scan is cheap and covers every process. The
-// per-pid calls (Cwd, OpenFiles, Environ) are only made for processes already
+// per-pid calls (Cwd, OpenFiles, Environ, Cgroup) are only made for processes already
 // recognised as agents, because on macOS each one is a subprocess. LLMConns is
 // one call per tick.
 package sysproc
@@ -42,6 +42,9 @@ type Source interface {
 	// Environ returns the environment, or nil if it cannot be read. Only a few
 	// keys are consumed (TMUX, TMUX_PANE, CLAUDE_CONFIG_DIR, CODEX_HOME).
 	Environ(pid int) map[string]string
+
+	// Cgroup returns the process's cgroup v2 path, or "" where there is none.
+	Cgroup(pid int) string
 
 	// LLMConns returns the connections to model endpoints that w recognises,
 	// keyed by owning pid. A non-nil error is a warning; any returned map is

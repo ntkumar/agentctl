@@ -147,6 +147,9 @@ func (p *PS) OpenFiles(pid int) []string {
 // Environ is unsupported on macOS (see the type comment).
 func (p *PS) Environ(int) map[string]string { return nil }
 
+// Cgroup is empty: macOS has no cgroups.
+func (p *PS) Cgroup(int) string { return "" }
+
 // LLMConns asks lsof for every established TCP socket once, then keeps the ones
 // w recognises.
 func (p *PS) LLMConns(w *netwatch.Watcher, procs map[int]*procfs.Proc, inspectable func(*procfs.Proc) bool) (map[int][]netwatch.Conn, error) {

@@ -4,6 +4,7 @@ package procfs
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -63,5 +64,26 @@ func TestSocketInodes(t *testing.T) {
 	got := SocketInodes(fds)
 	if len(got) != 2 || got[0] != 123 || got[1] != 456 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestCgroup(t *testing.T) {
+	root := t.TempDir()
+	for pid, content := range map[string]string{
+		"1": "0::/system.slice/a.service\n",
+		"2": "4:memory:/legacy\n1:name=systemd:/x\n0::/user.slice/b.scope\n", // hybrid
+		"3": "4:memory:/legacy\n",                                            // cgroup v1 only
+	} {
+		if err := os.MkdirAll(filepath.Join(root, pid), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, pid, "cgroup"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pid, want := range map[int]string{1: "/system.slice/a.service", 2: "/user.slice/b.scope", 3: "", 4: ""} {
+		if got := Cgroup(root, pid); got != want {
+			t.Errorf("Cgroup(%d) = %q, want %q", pid, got, want)
+		}
 	}
 }

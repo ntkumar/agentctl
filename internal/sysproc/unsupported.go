@@ -25,6 +25,7 @@ func (u *Unsupported) StartTicks(int) (uint64, error)      { return 0, errUnsupp
 func (u *Unsupported) Cwd(int) string                      { return "" }
 func (u *Unsupported) OpenFiles(int) []string              { return nil }
 func (u *Unsupported) Environ(int) map[string]string       { return nil }
+func (u *Unsupported) Cgroup(int) string                   { return "" }
 func (u *Unsupported) LLMConns(*netwatch.Watcher, map[int]*procfs.Proc, func(*procfs.Proc) bool) (map[int][]netwatch.Conn, error) {
 	return nil, nil
 }

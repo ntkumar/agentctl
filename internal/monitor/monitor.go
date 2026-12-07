@@ -20,6 +20,7 @@ import (
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/procfs"
 	"github.com/ntkumar/agentctl/internal/sysproc"
+	"github.com/ntkumar/agentctl/internal/systemd"
 	"github.com/ntkumar/agentctl/internal/transcript"
 )
 
@@ -66,6 +67,8 @@ type Agent struct {
 	User         uint32              `json:"uid"`
 	TTY          string              `json:"tty,omitempty"`
 	TmuxPane     string              `json:"tmux_pane,omitempty"`
+	Unit         string              `json:"unit,omitempty"`       // systemd service or scope (Linux)
+	UnitScope    string              `json:"unit_scope,omitempty"` // system | user
 	StartedAt    time.Time           `json:"started_at"`
 	ExitedAt     *time.Time          `json:"exited_at,omitempty"`
 	Status       string              `json:"status"`
@@ -368,6 +371,7 @@ func (m *Monitor) Tick(now time.Time) {
 			m.emit(t, "lifecycle", "discovered "+kindLabel(r.Kind)+" pid "+fmt.Sprint(pid), now, false)
 		}
 		t.lastSeen = now
+		m.setUnit(t, pid) // every pass: a process can be moved to a new unit after it starts
 		if p.Cwd != "" {
 			t.a.Cwd = p.Cwd
 		} else if !t.cwdTried && m.canInspect(p) { // platforms where Scan cannot supply it cheaply
@@ -430,6 +434,7 @@ func (m *Monitor) Tick(now time.Time) {
 			continue
 		}
 		t.a.Conns = dedupeConns(reportConns[t])
+		t.a.Unit, t.a.UnitScope = "", ""
 		if t.a.ExitedAt == nil && now.Sub(t.lastSeen) > m.o.ReportTimeout {
 			t.a.Status, t.a.StatusNote = StatusStale, "no heartbeat for "+now.Sub(t.lastSeen).Round(time.Second).String()
 		}
@@ -442,6 +447,7 @@ func (m *Monitor) Tick(now time.Time) {
 				}
 				t.a.RSS, t.a.Procs = rss, len(tree)
 				t.a.Controls = m.controlsFor(p, t)
+				m.setUnit(t, t.a.PID)
 			} else {
 				t.a.Controls = nil
 			}
@@ -466,6 +472,11 @@ func (m *Monitor) Tick(now time.Time) {
 	}
 
 	m.o.Hub.PublishState(m.snapshotLocked(now))
+}
+
+// setUnit records which systemd unit a verified process runs in.
+func (m *Monitor) setUnit(t *tracked, pid int) {
+	t.a.Unit, t.a.UnitScope = systemd.UnitFromCgroup(m.sys.Cgroup(pid))
 }
 
 func kindLabel(k string) string {

@@ -216,7 +216,7 @@ const RANK = { waiting: 0, error: 1, active: 2, stale: 3, paused: 4, idle: 5, zo
 
 function matches(a, q) {
   if (!q) return true;
-  return [a.name, a.cwd, a.model, String(a.pid || ""), a.cmdline, a.id, a.status, ...Object.values(a.meta || {})]
+  return [a.name, a.cwd, a.model, String(a.pid || ""), a.cmdline, a.id, a.status, a.unit, ...Object.values(a.meta || {})]
     .some((s) => (s || "").toLowerCase().includes(q));
 }
 
@@ -260,6 +260,7 @@ function buildCard(a, kids) {
     h("div", { class: "card-foot" },
       a.model && h("span", { class: "tag mono", title: a.model }, a.model),
       a.pid && h("span", { class: "tag mono" }, "pid " + a.pid),
+      a.unit && h("span", { class: "tag mono", title: `${a.unit_scope} unit ${a.unit}` }, a.unit),
       live && validTime(a.started_at) && h("span", { class: "tag" }, "up " + fmtDur(Date.now() - Date.parse(a.started_at))),
       (a.conns || []).length > 0 && h("span", { class: "tag", title: a.conns.map((c) => c.host).join(", ") }, `${a.conns.length} conn`),
       kids.map((k) => h("span", { class: "tag link", title: `${k.name} (${k.status})`, onclick: (ev) => { ev.stopPropagation(); select(k.id); } }, "MCP · " + k.name)),
@@ -348,6 +349,7 @@ function renderDrawer() {
     ["status", `${a.status}${a.status_note ? " — " + a.status_note : ""}`],
     ["id", a.id],
     ["pid", a.pid ? `${a.pid}  (${a.procs} proc${a.procs === 1 ? "" : "s"}, uid ${a.uid})` : null],
+    ["unit", a.unit && `${a.unit}  (${a.unit_scope})`],
     ["started", validTime(a.started_at) ? new Date(a.started_at).toLocaleString() : null],
     ["cwd", a.cwd], ["tty", [a.tty, a.tmux_pane && "tmux " + a.tmux_pane].filter(Boolean).join("  ")],
     ["cmdline", a.cmdline], ["model", a.model],
