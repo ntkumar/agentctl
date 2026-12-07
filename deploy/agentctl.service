@@ -11,13 +11,12 @@ After=network-online.target
 ExecStart=%h/.local/bin/agentctl serve
 Restart=on-failure
 RestartSec=3
-# The daemon must see and signal your own processes, so no PrivateTmp,
-# ProtectProc or PID namespacing. It only needs to read $HOME and write its own
-# config directory (token and usage history).
+# The daemon must see and signal your own processes. In a user unit, any setting
+# that needs a mount namespace (ProtectSystem=, ReadOnlyPaths=, ReadWritePaths=,
+# PrivateTmp=, ProtectHome= and the like) also puts the service in its own user
+# namespace, from which it cannot read other processes' working directory or open
+# files: no sessions, tokens or cost. So the filesystem is not restricted here.
 NoNewPrivileges=yes
-ProtectSystem=strict
-ReadOnlyPaths=%h
-ReadWritePaths=%h/.config/agentctl
 LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
