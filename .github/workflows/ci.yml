@@ -9,6 +9,34 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Built from source: golangci-lint refuses to analyse a module that targets
+      # a newer Go than the one it was built with.
+      - name: install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+      - name: golangci-lint
+        run: |
+          bin="$(go env GOPATH)/bin/golangci-lint"
+          failed=
+          # Each GOOS selects different files; one Linux runner can check them all.
+          for os in linux darwin windows; do
+            echo "== $os"
+            if ! out=$(GOOS=$os "$bin" run --max-issues-per-linter=0 --max-same-issues=0 ./... 2>&1); then
+              # One annotation per OS, so the findings show up on the run summary page.
+              msg="${out//'%'/'%25'}"; msg="${msg//$'\r'/'%0D'}"; msg="${msg//$'\n'/'%0A'}"
+              echo "::error title=golangci-lint ($os)::$msg"
+              failed=1
+            fi
+            printf '%s\n' "$out"
+          done
+          [ -z "$failed" ]
+
   test:
     # macOS runs the real ps/lsof backend (TestPSAgainstRealTools) and the
     # end-to-end monitor test: it is the only check of the Darwin process source.
