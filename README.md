@@ -107,6 +107,8 @@ The daemon runs as you and can signal your processes, so:
 
 The **Usage** tab (or press `u`) charts tokens and cost per day, week or month, stacked by model, for the last 7 days, 30 days, 90 days, a year, or all time. The same data is at `GET /api/v1/usage?days=N` (`0` = everything).
 
+**Week over week** compares this week so far (Monday to today) with the same days last week, per model, and the last full week with the one before. It does not depend on the selected range. Grouped by week, hovering a bar shows its change from the week before. "new" means there was nothing to compare with.
+
 For Claude Code (`~/.claude/projects`, including sub-agent files, plus `~/.config/claude`) and Codex CLI (`~/.codex/sessions`) it is rebuilt from the transcripts they already keep, so it works retroactively and survives restarts. Agents that [report over the API](#platform-agents) have no transcript, so agentctl saves what their reports add. Things to know:
 
 - **Gemini CLI and other agents with neither a transcript nor reports do not appear.**

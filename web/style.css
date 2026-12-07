@@ -93,6 +93,12 @@ button, select, input { font: inherit; color: inherit; }
 .utable .num { text-align: right; font-variant-numeric: tabular-nums; }
 .utable .na { color: var(--faint); }
 .utable .mono { font-size: 12.5px; }
+.wow h3 { margin: 0 0 10px; font-size: 14px; }
+.wow-stats { display: flex; flex-wrap: wrap; gap: 14px 48px; }
+.wow-stat .l, .wow-stat .s { color: var(--muted); font-size: 12px; }
+.wow-stat .v { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0; }
+.wow-stat .chg { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 10px; }
+.wow .utable { margin-top: 14px; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
 .footnote { color: var(--faint); font-size: 12px; margin: 12px 2px 0; line-height: 1.55; }
 .usage-empty { text-align: center; color: var(--muted); padding: 60px 20px; }
 .usage-empty h3 { color: var(--text); margin: 0 0 6px; }

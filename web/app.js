@@ -526,10 +526,11 @@ const USAGE_RANGES = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 
 const USAGE_GRANS = [["day", "Day"], ["week", "Week"], ["month", "Month"]];
 const DEFAULT_GRAN = { 7: "day", 30: "day", 90: "day", 365: "week", 0: "month" };
 const MAX_BUCKETS = 4000;
+const WOW_DAYS = 56; // always reaches back past the week before last, whatever today is
 const TOP_MODELS = 5;
 
 ui.view = "live";
-ui.usage = { days: 30, gran: "day", granSet: false, metric: "cost", rep: null, err: null, timer: null };
+ui.usage = { days: 30, gran: "day", granSet: false, metric: "cost", rep: null, wow: null, err: null, timer: null };
 try {
   const s = JSON.parse(localStorage.getItem("agentctl.usage") || "null");
   if (s && USAGE_RANGES.some(([d]) => d === s.days)) ui.usage.days = s.days;
@@ -606,10 +607,85 @@ function niceMax(v) {
 }
 const axisFmt = (metric) => metric === "cost" ? (v) => "$" + (v >= 10 ? Math.round(v) : +v.toFixed(2)) : fmtTok;
 
+const addDays = (date, n) => { const d = parseYMD(date); d.setUTCDate(d.getUTCDate() + n); return ymd(d); };
+
+// weekCompare is a pure function of the rows and today's date. The current week is
+// unfinished, so it is compared with the same weekdays of last week, not all of it.
+function weekCompare(rows, today) {
+  const monday = bucketKey(today, "week");
+  const periods = {
+    now: [monday, today],
+    same: [addDays(monday, -7), addDays(today, -7)],
+    last: [addDays(monday, -7), addDays(monday, -1)],
+    prior: [addDays(monday, -14), addDays(monday, -8)],
+  };
+  const zero = () => ({ cost: 0, tokens: 0, unpriced: 0 });
+  const add = (t, r) => { t.cost += r.cost_usd; t.tokens += tokTotal(r.usage); t.unpriced += r.unpriced_tokens || 0; };
+  const totals = {}, models = new Map();
+  for (const p in periods) totals[p] = zero();
+  for (const r of rows) {
+    for (const [p, [from, to]] of Object.entries(periods)) {
+      if (r.date < from || r.date > to) continue;
+      add(totals[p], r);
+      if (p !== "now" && p !== "same") continue;
+      let m = models.get(seriesKey(r));
+      if (!m) models.set(seriesKey(r), m = { model: r.model, source: r.source, now: zero(), same: zero() });
+      add(m[p], r);
+    }
+  }
+  return { periods, totals, models: [...models.values()] };
+}
+
+// changeText uses neutral arrows: more spend is not "good", so there is no colour coding.
+function changeText(cur, prev) {
+  if (!prev) return cur ? "new" : "—";
+  const pct = Math.round(((cur - prev) / prev) * 100);
+  if (!pct) return "no change";
+  return (pct > 0 ? "▲ " : "▼ ") + fmtInt(Math.abs(pct)) + "%";
+}
+
+function weekAmount(t, metric) {
+  if (metric === "tokens") return fmtTok(t.tokens);
+  return t.unpriced && !t.cost ? "n/a" : fmtUSD(t.cost) + (t.unpriced ? "+" : "");
+}
+function weekChange(cur, prev, metric) {
+  if (metric === "tokens") return changeText(cur.tokens, prev.tokens);
+  // With no price at all on either side there is nothing to compare.
+  if ((cur.unpriced && !cur.cost) || (prev.unpriced && !prev.cost)) return "n/a";
+  return changeText(cur.cost, prev.cost) + (cur.unpriced || prev.unpriced ? " (partial)" : "");
+}
+
+function weekCard(rep, metric) {
+  if (!rep || rep.scanning) return null;
+  const c = weekCompare(rep.rows, localToday());
+  if (!Object.values(c.totals).some((t) => t.tokens || t.cost)) return null;
+  const span = ([from, to]) => from === to ? bucketLabel(from, "day") : bucketLabel(from, "day") + " – " + bucketLabel(to, "day");
+  const stat = (title, cur, prev, versus) => h("div", { class: "wow-stat" },
+    h("div", { class: "l" }, title + " · " + span(c.periods[cur])),
+    h("div", { class: "v" }, weekAmount(c.totals[cur], metric), h("span", { class: "chg" }, weekChange(c.totals[cur], c.totals[prev], metric))),
+    h("div", { class: "s" }, "vs " + weekAmount(c.totals[prev], metric) + " " + versus + " (" + span(c.periods[prev]) + ")"));
+
+  const size = (t) => metric === "cost" ? t.cost : t.tokens;
+  const models = c.models.sort((a, b) => Math.abs(size(b.now) - size(b.same)) - Math.abs(size(a.now) - size(a.same)) || a.model.localeCompare(b.model));
+  const th = (t, cls) => h("th", { class: cls || null }, t);
+  const table = models.length ? h("table", { class: "utable" },
+    h("thead", {}, h("tr", {}, th("Model"), th("Source"), th("Same days last week", "num"), th("This week so far", "num"), th("Change", "num"))),
+    h("tbody", {}, models.map((m) => h("tr", {},
+      h("td", { class: "mono" }, m.model), h("td", {}, m.source),
+      h("td", { class: "num" }, weekAmount(m.same, metric)), h("td", { class: "num" }, weekAmount(m.now, metric)),
+      h("td", { class: "num" }, weekChange(m.now, m.same, metric)))))) : null;
+
+  return h("div", { class: "chartcard wow" }, h("h3", {}, "Week over week"),
+    h("div", { class: "wow-stats" },
+      stat("This week so far", "now", "same", "same days last week"),
+      stat("Last full week", "last", "prior", "the week before")),
+    table);
+}
+
 // The chart is drawn at the width it is displayed at, so its text is not scaled.
 const chartWidth = () => Math.max(360, Math.min(1600, $("usageView").clientWidth - 48 - 34));
 
-function usageChart(buckets, gran, metric, hasOther) {
+function usageChart(buckets, gran, metric, hasOther, changes) {
   const W = chartWidth(), H = 280, L = 54, R = 10, T = 12, B = 28;
   const iw = W - L - R, ih = H - T - B, n = buckets.length;
   const total = (b) => b.seg.reduce((a, x) => a + x, 0);
@@ -635,6 +711,7 @@ function usageChart(buckets, gran, metric, hasOther) {
       g.append(h("svg:rect", { class: "seg s" + s, x: x.toFixed(2), y: y.toFixed(2), width: bw.toFixed(2), height: hh.toFixed(2), rx: Math.min(2, bw / 4) }));
     });
     const tip = [bucketTitle(b.key, gran), fmtUSD(b.cost) + (b.unpriced ? "+" : "") + " · " + fmtTok(b.tokens) + " tokens · " + fmtInt(b.requests) + " requests"];
+    if (changes && changes[b.key]) tip.push(changes[b.key]);
     const hit = h("svg:rect", { class: "hit", x: (L + i * slot).toFixed(2), y: T, width: slot.toFixed(2), height: ih });
     hit.append(h("svg:title", {}, tip.join("\n")));
     g.append(hit);
@@ -642,6 +719,25 @@ function usageChart(buckets, gran, metric, hasOther) {
     if (i % every === 0) { const t = h("svg:text", { class: "xl", x: (L + i * slot + slot / 2).toFixed(1), y: H - 8 }); t.textContent = bucketLabel(b.key, gran); svg.append(t); }
   });
   return svg;
+}
+
+// weekTips gives each weekly bar its change from the week before. A week that the
+// range or the history only partly covers is not used as a baseline.
+function weekTips(buckets, rep, wow, metric) {
+  const tips = {}, current = bucketKey(localToday(), "week");
+  const value = (b) => ({ cost: b.cost, tokens: b.tokens, unpriced: b.unpriced });
+  buckets.forEach((b, i) => {
+    if (b.key === current) {
+      if (wow && !wow.scanning) {
+        const c = weekCompare(wow.rows, localToday());
+        tips[b.key] = weekChange(c.totals.now, c.totals.same, metric) + " vs same days last week";
+      }
+      return;
+    }
+    const p = buckets[i - 1];
+    if (p && p.key >= (rep.from || p.key)) tips[b.key] = weekChange(value(b), value(p), metric) + " vs week before";
+  });
+  return tips;
 }
 
 function usageEmpty(title, body) {
@@ -660,8 +756,9 @@ function renderUsage() {
   const rep = u.rep;
   if (!rep) { root.replaceChildren(controls, usageEmpty(u.err ? "Could not load usage" : "Loading…", u.err || "")); return; }
   if (rep.scanning) { root.replaceChildren(controls, usageEmpty("Scanning transcripts…", "Reading your Claude Code and Codex session logs. This only takes a moment.")); return; }
+  const week = weekCard(u.wow, u.metric);
   if (!rep.rows.length) {
-    root.replaceChildren(controls, usageEmpty("No usage in this range",
+    root.replaceChildren(controls, ...(week ? [week] : []), usageEmpty("No usage in this range",
       rep.files ? "Try a longer range." : "No transcripts or reports yet. History is read from ~/.claude/projects and ~/.codex/sessions, and saved from agents that report over the API."));
     return;
   }
@@ -692,7 +789,8 @@ function renderUsage() {
         h("code", {}, "pricing"), " section.")
     : null;
   const card = shown.length
-    ? h("div", { class: "chartcard" }, usageChart(buckets, u.gran, u.metric, hasOther), legend)
+    ? h("div", { class: "chartcard" }, usageChart(buckets, u.gran, u.metric, hasOther,
+        u.gran === "week" ? weekTips(buckets, rep, u.wow, u.metric) : null), legend)
     : usageEmpty("Nothing to chart in " + (u.metric === "cost" ? "cost" : "tokens"),
         u.metric === "cost" ? "None of the models in this range have a price entry. Switch to Tokens to see them." : "No tokens in this range.");
 
@@ -708,7 +806,7 @@ function renderUsage() {
   const foot = h("div", { class: "footnote" },
     `Read from ${fmtInt(rep.files)} transcript file${rep.files === 1 ? "" : "s"} on this machine (Claude Code and Codex CLI)${when}. ` +
     "Agents that report over the API are included from the time agentctl began saving their reports. Days use this machine's time zone (" + rep.tz + "); weeks start on Monday.");
-  root.replaceChildren(controls, tiles, card, ...(note ? [note] : []), table, foot);
+  root.replaceChildren(controls, tiles, ...(week ? [week] : []), card, ...(note ? [note] : []), table, foot);
 }
 
 function saveUsagePrefs() {
@@ -720,7 +818,12 @@ async function loadUsage() {
   const u = ui.usage;
   clearTimeout(u.timer);
   const days = u.days;
-  try { const rep = await api("/api/v1/usage?days=" + days); if (days !== u.days) return; u.rep = rep; u.err = null; }
+  try {
+    // The comparison has its own request so the selected range cannot cut it short.
+    const [rep, wow] = await Promise.all([api("/api/v1/usage?days=" + days), api("/api/v1/usage?days=" + WOW_DAYS)]);
+    if (days !== u.days) return;
+    u.rep = rep; u.wow = wow; u.err = null;
+  }
   catch (e) { if (days !== u.days) return; u.err = e.message; }
   if (ui.view !== "usage") return;
   renderUsage();
