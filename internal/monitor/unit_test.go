@@ -104,8 +104,32 @@ func TestOwnUnitAccounting(t *testing.T) {
 	}
 }
 
-func TestFrozenAgents(t *testing.T) {
+// A frozen service must not be killed: with Restart= systemd gets stuck.
+func TestFrozenServiceIsNotKillable(t *testing.T) {
 	const unit = "/system.slice/cold.service"
+	root := t.TempDir()
+	src := unitSource{sysproc.NewUnsupported(""), map[int]string{900001: unit}, map[int]bool{}}
+	m, hub := newUnitMonitor(t, src, root)
+	putCgroup(t, root, unit, "cgroup.events", "frozen 0\n")
+	m.Tick(time.Now())
+	a := find(hub.Latest(), func(a Agent) bool { return a.Name == "unitfake" })
+	if a == nil || !slices.Contains(a.Controls, ActKill) {
+		t.Fatalf("running service agent: %+v", a)
+	}
+	putCgroup(t, root, unit, "cgroup.events", "frozen 1\n")
+	// frozen after the last pass: refused although the snapshot still offers it
+	if err := m.Control(a.ID, ActKill, true); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("kill of a newly frozen service: %v", err)
+	}
+	m.Tick(time.Now())
+	a = find(hub.Latest(), func(a Agent) bool { return a.Name == "unitfake" })
+	if a == nil || a.Status != StatusPaused || len(a.Controls) != 0 {
+		t.Fatalf("frozen service agent: %+v", a)
+	}
+}
+
+func TestFrozenAgents(t *testing.T) {
+	const unit = "/system.slice/cold.scope"
 	root := t.TempDir()
 	src := unitSource{sysproc.NewUnsupported(""), map[int]string{900001: unit, 900002: unit + "/sub"}, map[int]bool{}}
 	m, hub := newUnitMonitor(t, src, root)

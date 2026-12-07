@@ -493,6 +493,13 @@ func (m *Monitor) Tick(now time.Time) {
 	m.o.Hub.PublishState(m.snapshotLocked(now))
 }
 
+// killWouldWedge reports whether SIGKILL must be withheld. A frozen service
+// with Restart= that loses its process is left queued for restart but frozen,
+// and systemd then refuses to thaw, stop or start it.
+func killWouldWedge(unit string, frozen bool) bool {
+	return frozen && strings.HasSuffix(unit, ".service")
+}
+
 // setUnit records which systemd unit a verified process runs in, and whether the
 // cgroup freezer has stopped it. A frozen process still reads as sleeping.
 func (m *Monitor) setUnit(t *tracked, pid int) {
@@ -606,8 +613,11 @@ func (m *Monitor) controlsFor(p *procfs.Proc, t *tracked) []string {
 	switch {
 	case t.frozen:
 		// SIGCONT cannot thaw a cgroup, and SIGTERM stays pending in a process
-		// that handles it. Only SIGKILL still takes effect.
-		c = append(c, ActKill)
+		// that handles it. Only SIGKILL still takes effect, and not safely in a
+		// service: see killWouldWedge.
+		if !killWouldWedge(t.a.Unit, true) {
+			c = append(c, ActKill)
+		}
 	case p.State == 'T' || p.State == 't':
 		c = append(c, ActResume, ActTerminate, ActKill)
 	default:
@@ -863,6 +873,15 @@ func (m *Monitor) Control(id, action string, tree bool) error {
 	m.mu.Unlock()
 	if !allowed || pid <= 1 || pid == m.selfPID {
 		return ErrNotAllowed
+	}
+
+	// The unit may have been frozen since the last pass.
+	if action == ActKill {
+		cgroup := m.sys.Cgroup(pid)
+		unit, _, _ := systemd.UnitFromCgroup(cgroup)
+		if killWouldWedge(unit, systemd.Frozen(m.o.CgroupRoot, cgroup)) {
+			return ErrNotAllowed
+		}
 	}
 
 	var err error
