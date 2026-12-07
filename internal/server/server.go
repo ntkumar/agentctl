@@ -160,6 +160,15 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "usage history is not enabled")
 		return
 	}
+	if v := r.URL.Query().Get("hours"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > usage.MaxHours || r.URL.Query().Has("days") {
+			writeErr(w, http.StatusBadRequest, "hours must be an integer from 1 to "+strconv.Itoa(usage.MaxHours)+", without days")
+			return
+		}
+		writeJSON(w, http.StatusOK, s.usage.HourlySnapshot(n))
+		return
+	}
 	days := 30
 	if v := r.URL.Query().Get("days"); v != "" {
 		n, err := strconv.Atoi(v)

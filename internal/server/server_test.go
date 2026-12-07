@@ -127,7 +127,14 @@ func TestUsageEndpoint(t *testing.T) {
 	if len(rep.Rows) != 1 || rep.Rows[0].Date != day || rep.Rows[0].Usage.Input != 1000 || rep.Rows[0].Model != "claude-opus-4-5" {
 		t.Fatalf("report: %+v", rep)
 	}
-	for _, bad := range []string{"days=-1", "days=abc", "days=99999", "days=1.5"} {
+	var hourly usage.Report
+	if err := json.NewDecoder(do(t, "GET", srv.URL+"/api/v1/usage?hours=24", "", tok, "").Body).Decode(&hourly); err != nil {
+		t.Fatal(err)
+	}
+	if len(hourly.Hours) != 24 || len(hourly.Rows) != 1 || hourly.Rows[0].Hour == "" {
+		t.Fatalf("hourly report: %+v", hourly)
+	}
+	for _, bad := range []string{"days=-1", "days=abc", "days=99999", "days=1.5", "hours=0", "hours=25", "hours=x", "hours=24&days=7"} {
 		if res := do(t, "GET", srv.URL+"/api/v1/usage?"+bad, "", tok, ""); res.StatusCode != 400 {
 			t.Errorf("%s: got %d want 400", bad, res.StatusCode)
 		}

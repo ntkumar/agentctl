@@ -128,7 +128,7 @@ The daemon runs as you and can signal your processes, so:
 
 ## Usage over time
 
-The **Usage** tab (or press `u`) charts tokens and cost per day, week or month, stacked by model, for the last 7 days, 30 days, 90 days, a year, or all time. The same data is at `GET /api/v1/usage?days=N` (`0` = everything).
+The **Usage** tab (or press `u`) charts tokens and cost per day, week or month, stacked by model, for the last 7 days, 30 days, 90 days, a year, or all time. The **24 hours** range charts them per hour instead: the current, unfinished hour and the 23 before it, in the machine's local time. The same data is at `GET /api/v1/usage?days=N` (`0` = everything), or by hour at `?hours=N` (1 to 24).
 
 **Week over week** compares this week so far (Monday to today) with the same days last week, per model, and the last full week with the one before. It does not depend on the selected range. Grouped by week, hovering a bar shows its change from the week before. "new" means there was nothing to compare with.
 

@@ -340,8 +340,9 @@ func (r *Recorder) compact() error {
 	return nil
 }
 
-// rows aggregates the recorded increases by local day and model.
-func (r *Recorder) rows(loc *time.Location) []Row {
+// rows aggregates the recorded increases by local day and model, and by hour too
+// when hourly is set.
+func (r *Recorder) rows(loc *time.Location, hourly bool) []Row {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	acc := map[rowKey]*Row{}
@@ -350,10 +351,14 @@ func (r *Recorder) rows(loc *time.Location) []Row {
 		if model == "" {
 			model = "unknown"
 		}
-		rk := rowKey{time.Unix(k.at, 0).In(loc).Format("2006-01-02"), "report", model}
+		at := time.Unix(k.at, 0)
+		rk := rowKey{date: at.In(loc).Format("2006-01-02"), source: "report", model: model}
+		if hourly {
+			rk.hour = hourKey(at, loc)
+		}
 		row := acc[rk]
 		if row == nil {
-			row = &Row{Date: rk.date, Source: rk.source, Model: rk.model}
+			row = &Row{Date: rk.date, Hour: rk.hour, Source: rk.source, Model: rk.model}
 			acc[rk] = row
 		}
 		row.Usage.Add(a.usage)

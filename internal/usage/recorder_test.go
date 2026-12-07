@@ -29,7 +29,7 @@ func send(r *Recorder, run string, n int64, at time.Time) {
 }
 
 func totals(r *Recorder) (tokens int64, cost float64, unpriced int64) {
-	for _, row := range r.rows(time.UTC) {
+	for _, row := range r.rows(time.UTC, false) {
 		tokens += row.Usage.Total()
 		cost += row.CostUSD
 		unpriced += row.UnpricedTokens
@@ -76,7 +76,7 @@ func TestRunningTotalsAndDaemonRestart(t *testing.T) {
 	send(r, "1:1", 3_000_000, day1.Add(time.Minute))
 	send(r, "1:1", 4_000_000, day1.Add(24*time.Hour))
 	want(t, r, 4_000_000, 4)
-	rows := r.rows(time.UTC)
+	rows := r.rows(time.UTC, false)
 	if len(rows) != 2 {
 		t.Fatalf("want two days, got %+v", rows)
 	}
@@ -211,5 +211,25 @@ func TestSnapshotIncludesReportsInDateOrder(t *testing.T) {
 	}
 	if week := tr.Snapshot(7); len(week.Rows) != 1 || week.Rows[0].Usage.Input != 20 {
 		t.Fatalf("%+v", week)
+	}
+}
+
+func TestReportsInTheHourlyWindow(t *testing.T) {
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	r, err := OpenRecorder(filepath.Join(t.TempDir(), "usage.jsonl"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 6, 12, 31, 0, 0, time.UTC) // 18:01 local
+	r.Record(Sample{ID: "a", Model: "claude-opus-4-5", Usage: &pricing.Usage{Input: 7}, At: at})
+	tr := New(Options{Home: t.TempDir(), Loc: ist, Reports: r, Getenv: func(string) string { return "" },
+		Now: func() time.Time { return at.Add(time.Hour) }})
+	tr.Scan()
+	rows := tr.HourlySnapshot(24).Rows
+	if len(rows) != 1 || rows[0].Hour != "2026-12-06T18:00:00+05:30" || rows[0].Usage.Input != 7 {
+		t.Fatalf("hourly rows: %+v", rows)
+	}
+	if daily := tr.Snapshot(0).Rows; len(daily) != 1 || daily[0].Hour != "" {
+		t.Fatalf("daily rows: %+v", daily)
 	}
 }

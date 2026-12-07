@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -213,5 +214,37 @@ func TestEnvironmentOverridesAndMissingDirs(t *testing.T) {
 	empty.Scan()
 	if rep := empty.Snapshot(0); rep.Scanning || len(rep.Rows) != 0 || rep.Rows == nil {
 		t.Fatalf("no transcripts at all should be a finished, empty (non-null) report: %+v", rep)
+	}
+}
+
+func TestHourlyWindowUsesLocalHours(t *testing.T) {
+	home := t.TempDir()
+	ist := time.FixedZone("IST", 5*3600+30*60) // local hours start at :30 UTC
+	put(t, filepath.Join(home, ".claude", "projects", "p", "s1.jsonl"),
+		asst("2026-12-05T12:29:00Z", "1", "claude-opus-4-5", 1, 0),   // 17:59 on the 5th: before the window
+		asst("2026-12-05T12:30:00Z", "2", "claude-opus-4-5", 10, 0),  // 18:00, its first hour
+		asst("2026-12-06T11:29:00Z", "3", "claude-opus-4-5", 100, 0), // 16:59
+		asst("2026-12-06T11:31:00Z", "4", "claude-opus-4-5", 1000, 0),
+		asst("2026-12-06T12:00:00Z", "5", "claude-opus-4-5", 10000, 0), // 17:30, same hour
+	)
+	// 17:45 on the 6th, local time.
+	tr := newTracker(t, home, ist, time.Date(2026, 12, 6, 12, 15, 0, 0, time.UTC))
+	tr.Scan()
+	rep := tr.HourlySnapshot(24)
+	if len(rep.Hours) != 24 || rep.Hours[0] != "2026-12-05T18:00:00+05:30" || rep.Hours[23] != "2026-12-06T17:00:00+05:30" {
+		t.Fatalf("hours: %v", rep.Hours)
+	}
+	got := map[string]int64{}
+	for _, r := range rep.Rows {
+		got[r.Hour] += r.Usage.Input
+	}
+	want := map[string]int64{"2026-12-05T18:00:00+05:30": 10, "2026-12-06T16:00:00+05:30": 100, "2026-12-06T17:00:00+05:30": 11000}
+	if !maps.Equal(got, want) {
+		t.Fatalf("by hour: %v want %v", got, want)
+	}
+	for _, r := range tr.Snapshot(0).Rows {
+		if r.Hour != "" {
+			t.Fatalf("daily report has an hour: %+v", r)
+		}
 	}
 }

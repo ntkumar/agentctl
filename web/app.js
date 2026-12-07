@@ -534,7 +534,9 @@ function onKey(ev) {
 // Data comes from /api/v1/usage: one row per (local day, source, model), read from the
 // Claude Code and Codex transcripts. Weeks and months are rolled up here from the
 // "YYYY-MM-DD" strings, so no time-zone arithmetic is involved.
-const USAGE_RANGES = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "All time"]];
+// The 24-hour range instead has one row per hour, and the server lists the hours.
+const LAST_DAY = "24h";
+const USAGE_RANGES = [[LAST_DAY, "24 hours"], [7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "All time"]];
 const USAGE_GRANS = [["day", "Day"], ["week", "Week"], ["month", "Month"]];
 const DEFAULT_GRAN = { 7: "day", 30: "day", 90: "day", 365: "week", 0: "month" };
 const MAX_BUCKETS = 4000;
@@ -549,7 +551,7 @@ try {
   if (s && USAGE_GRANS.some(([g]) => g === s.gran)) { ui.usage.gran = s.gran; ui.usage.granSet = true; }
   if (s && (s.metric === "cost" || s.metric === "tokens")) ui.usage.metric = s.metric;
 } catch (_) { /* storage disabled or corrupt: use defaults */ }
-if (!ui.usage.granSet) ui.usage.gran = DEFAULT_GRAN[ui.usage.days];
+if (!ui.usage.granSet) ui.usage.gran = DEFAULT_GRAN[ui.usage.days] || "day";
 
 const pad2 = (n) => String(n).padStart(2, "0");
 const ymd = (d) => d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
@@ -570,10 +572,12 @@ function nextKey(key, gran) {
   return ymd(d);
 }
 function bucketLabel(key, gran) {
+  if (gran === "hour") return key.slice(11, 16); // the machine's local time, as sent
   if (gran === "month") return parseYMD(key + "-01").toLocaleDateString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
   return parseYMD(key).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
-const bucketTitle = (key, gran) => gran === "week" ? "Week of " + bucketLabel(key, gran) : gran === "month"
+const bucketTitle = (key, gran) => gran === "hour"
+  ? bucketLabel(key.slice(0, 10), "day") + ", " + bucketLabel(key, gran) : gran === "week" ? "Week of " + bucketLabel(key, gran) : gran === "month"
   ? parseYMD(key + "-01").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })
   : parseYMD(key).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 
@@ -598,18 +602,21 @@ function usageBuckets(rep, gran, metric, shown) {
   let endKey = bucketKey(rep.to && rep.to > today ? rep.to : today, gran);
   if (endKey < startKey) endKey = startKey;
   const series = new Map(shown.slice(0, TOP_MODELS).map((m, i) => [seriesKey(m), i]));
+  const hourly = gran === "hour";
   const mk = (key) => ({ key, cost: 0, tokens: 0, requests: 0, seg: new Array(TOP_MODELS + 1).fill(0), unpriced: 0 });
   const map = new Map();
-  for (let k = startKey, n = 0; n < MAX_BUCKETS; k = nextKey(k, gran), n++) { map.set(k, mk(k)); if (k >= endKey) break; }
+  if (hourly) for (const k of rep.hours) map.set(k, mk(k));
+  else for (let k = startKey, n = 0; n < MAX_BUCKETS; k = nextKey(k, gran), n++) { map.set(k, mk(k)); if (k >= endKey) break; }
   for (const r of rep.rows) {
-    const k = bucketKey(r.date, gran);
+    const k = hourly ? r.hour : bucketKey(r.date, gran);
     let b = map.get(k);
     if (!b) map.set(k, b = mk(k));
     const v = metric === "cost" ? r.cost_usd : tokTotal(r.usage);
     b.seg[series.has(seriesKey(r)) ? series.get(seriesKey(r)) : TOP_MODELS] += v;
     b.cost += r.cost_usd; b.tokens += tokTotal(r.usage); b.requests += r.requests; b.unpriced += r.unpriced_tokens || 0;
   }
-  return [...map.values()].sort((a, b) => a.key < b.key ? -1 : 1);
+  // Hours are already in time order, which their text is not across a clock change.
+  return hourly ? [...map.values()] : [...map.values()].sort((a, b) => a.key < b.key ? -1 : 1);
 }
 
 function niceMax(v) {
@@ -758,11 +765,12 @@ function usageEmpty(title, body) {
 
 function renderUsage() {
   const u = ui.usage, root = $("usageView");
+  const hourly = u.days === LAST_DAY, gran = hourly ? "hour" : u.gran;
   const chips = (label, opts, cur, set) => h("div", { class: "seg-group" }, h("span", { class: "lbl" }, label),
     opts.map(([v, text]) => h("button", { class: "chip" + (v === cur ? " on" : ""), type: "button", onclick: () => set(v) }, text)));
   const controls = h("div", { class: "usage-controls" },
-    chips("Range", USAGE_RANGES, u.days, (d) => { u.days = d; if (!u.granSet) u.gran = DEFAULT_GRAN[d]; saveUsagePrefs(); u.rep = null; renderUsage(); loadUsage(); }),
-    chips("Group by", USAGE_GRANS, u.gran, (g) => { u.gran = g; u.granSet = true; saveUsagePrefs(); renderUsage(); }),
+    chips("Range", USAGE_RANGES, u.days, (d) => { u.days = d; if (!u.granSet && d !== LAST_DAY) u.gran = DEFAULT_GRAN[d]; saveUsagePrefs(); u.rep = null; renderUsage(); loadUsage(); }),
+    hourly ? null : chips("Group by", USAGE_GRANS, u.gran, (g) => { u.gran = g; u.granSet = true; saveUsagePrefs(); renderUsage(); }),
     chips("Show", [["cost", "Cost"], ["tokens", "Tokens"]], u.metric, (m) => { u.metric = m; saveUsagePrefs(); renderUsage(); }));
 
   const rep = u.rep;
@@ -777,18 +785,20 @@ function renderUsage() {
 
   const models = usageModels(rep.rows, u.metric);
   const shown = models.filter((m) => (u.metric === "cost" ? m.cost : m.tokens) > 0);
-  const buckets = usageBuckets(rep, u.gran, u.metric, shown);
+  const buckets = usageBuckets(rep, gran, u.metric, shown);
   const sum = (f) => models.reduce((a, m) => a + f(m), 0);
   const cost = sum((m) => m.cost), tokens = sum((m) => m.tokens), reqs = sum((m) => m.requests), unpriced = sum((m) => m.unpriced);
   const peak = buckets.reduce((a, b) => (b.cost > a.cost ? b : a), buckets[0]);
-  const days = Math.max(1, Math.round((parseYMD(localToday()) - parseYMD(rep.from)) / 864e5) + 1);
+  // How many days, or hours, the average is over.
+  const span = hourly ? rep.hours.length : Math.max(1, Math.round((parseYMD(localToday()) - parseYMD(rep.from)) / 864e5) + 1);
+  const unit = hourly ? "hour" : "day";
   const tile = (cls, v, label, tip) => h("div", { class: "tile " + cls, title: tip || null }, h("div", { class: "v" }, v), h("div", { class: "l" }, label));
   const tiles = h("div", { class: "summary" },
     tile("t-cost", fmtUSD(cost) + (unpriced ? "+" : ""), unpriced ? "Cost (partial)" : "Cost", unpriced ? fmtTok(unpriced) + " tokens have no price entry and are not in this total" : null),
     tile("t-tokens", fmtTok(tokens), "Tokens"),
     tile("t-agents", fmtInt(reqs), "Requests", "From transcripts; reports carry no request count"),
-    tile("t-active", fmtUSD(cost / days), "Avg cost / day", "Over " + days + " days"),
-    tile("t-waiting", peak.cost > 0 ? fmtUSD(peak.cost) : "—", "Peak " + u.gran, peak.cost > 0 ? bucketTitle(peak.key, u.gran) : null));
+    tile("t-active", fmtUSD(cost / span), "Avg cost / " + unit, "Over " + span + " " + unit + "s"),
+    tile("t-waiting", peak.cost > 0 ? fmtUSD(peak.cost) : "—", "Peak " + gran, peak.cost > 0 ? bucketTitle(peak.key, gran) : null));
 
   const legend = h("div", { class: "ulegend" });
   const twice = (name) => models.filter((m) => m.model === name).length > 1;
@@ -801,8 +811,8 @@ function renderUsage() {
         h("code", {}, "pricing"), " section.")
     : null;
   const card = shown.length
-    ? h("div", { class: "chartcard" }, usageChart(buckets, u.gran, u.metric, hasOther,
-        u.gran === "week" ? weekTips(buckets, rep, u.wow, u.metric) : null), legend)
+    ? h("div", { class: "chartcard" }, usageChart(buckets, gran, u.metric, hasOther,
+        gran === "week" ? weekTips(buckets, rep, u.wow, u.metric) : null), legend)
     : usageEmpty("Nothing to chart in " + (u.metric === "cost" ? "cost" : "tokens"),
         u.metric === "cost" ? "None of the models in this range have a price entry. Switch to Tokens to see them." : "No tokens in this range.");
 
@@ -817,7 +827,8 @@ function renderUsage() {
   const when = rep.generated_at && !rep.generated_at.startsWith("0001") ? " · updated " + ago(rep.generated_at) : "";
   const foot = h("div", { class: "footnote" },
     `Read from ${fmtInt(rep.files)} transcript file${rep.files === 1 ? "" : "s"} on this machine (Claude Code and Codex CLI)${when}. ` +
-    "Agents that report over the API are included from the time agentctl began saving their reports. Days use this machine's time zone (" + rep.tz + "); weeks start on Monday.");
+    "Agents that report over the API are included from the time agentctl began saving their reports. Days use this machine's time zone (" + rep.tz + "); weeks start on Monday." +
+    (hourly ? " The 24 hours end with the current, unfinished one." : ""));
   root.replaceChildren(controls, tiles, ...(week ? [week] : []), card, ...(note ? [note] : []), table, foot);
 }
 
@@ -832,7 +843,7 @@ async function loadUsage() {
   const days = u.days;
   try {
     // The comparison has its own request so the selected range cannot cut it short.
-    const [rep, wow] = await Promise.all([api("/api/v1/usage?days=" + days), api("/api/v1/usage?days=" + WOW_DAYS)]);
+    const [rep, wow] = await Promise.all([api("/api/v1/usage?" + (days === LAST_DAY ? "hours=24" : "days=" + days)), api("/api/v1/usage?days=" + WOW_DAYS)]);
     if (days !== u.days) return;
     u.rep = rep; u.wow = wow; u.err = null;
   }
