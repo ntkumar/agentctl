@@ -83,6 +83,7 @@ The daemon runs as you and can signal your processes, so:
 - The token is never served by the daemon. The dashboard receives it in the URL **fragment**, which browsers never send to servers, and keeps it in `localStorage`.
 - `Host` must be a loopback name, which blocks DNS rebinding. No CORS headers are sent, and the `Authorization` header forces a preflight, so other websites can't call the API. A strict CSP is set with no inline script, and all transcript text is rendered with `textContent`.
 - Before signalling a process, agentctl opens a pidfd (Go ≥ 1.23 `os.FindProcess`) and checks the process start time it recorded at discovery. A recycled PID is therefore never signalled. You can only signal processes you could already signal yourself, and never PID 1 or agentctl itself.
+- Besides the token, the only data agentctl writes is `usage-reports.jsonl` (mode 0600), the [usage history of reporting agents](#reporting-agents).
 - Command lines are shown with credential-looking flags, `*_KEY=` and `*_TOKEN=` values, and `sk-…`/`ghp_…` strings masked.
 - Run it as yourself, not root. As root it would show and control every user's agents.
 
@@ -106,15 +107,27 @@ The daemon runs as you and can signal your processes, so:
 
 The **Usage** tab (or press `u`) charts tokens and cost per day, week or month, stacked by model, for the last 7 days, 30 days, 90 days, a year, or all time. The same data is at `GET /api/v1/usage?days=N` (`0` = everything).
 
-It is rebuilt from the transcripts that Claude Code (`~/.claude/projects`, including sub-agent files, plus `~/.config/claude`) and Codex CLI (`~/.codex/sessions`) already keep, so it works retroactively, needs no database and survives restarts. agentctl records nothing of its own. Things to know:
+For Claude Code (`~/.claude/projects`, including sub-agent files, plus `~/.config/claude`) and Codex CLI (`~/.codex/sessions`) it is rebuilt from the transcripts they already keep, so it works retroactively and survives restarts. Agents that [report over the API](#platform-agents) have no transcript, so agentctl saves what their reports add. Things to know:
 
-- **Only transcript-backed agents are counted.** Agents that report over the API, Gemini CLI and the rest have no transcript, so they do not appear here.
+- **Gemini CLI and other agents with neither a transcript nor reports do not appear.**
 - **It can only see what is still on disk.** Delete or rotate your transcripts and that history is gone.
-- **It uses the same accounting as the live view** (the same Claude deduplication and price table), but additionally deduplicates across files, since resumed sessions and sub-agents can repeat a response. A test checks that the history totals equal the live totals for the same file.
+- **Transcript history uses the same accounting as the live view** (the same Claude deduplication and price table), but additionally deduplicates across files, since resumed sessions and sub-agents can repeat a response. A test checks that the history totals equal the live totals for the same file.
 - **Codex tokens are counted, but not priced** unless you add prices to your config (see above). The chart's Cost view then leaves them out and says so; switch to Tokens to see them.
 - **Days use the machine's local time zone**; weeks start on Monday. A request is placed on the day of its transcript timestamp.
 - **`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are read from agentctl's own environment.** Started as a systemd, launchd or Scheduled Task service it will not see a value you export in a shell; the defaults under your home directory are used.
 - The first scan runs in the background (the tab shows "Scanning…"), then unchanged files are not re-read. A very large history is reparsed only for the files that changed.
+
+### Reporting agents
+
+Their history is kept in `usage-reports.jsonl` in agentctl's config directory (`~/.config/agentctl`, or `%AppData%\agentctl` on Windows), mode 0600: time, agent ID, process identity, model, token counts and cost. Events, status notes, `meta` and paths are not saved. Delete the file while agentctl is stopped to forget it; the next report of a still-running agent then counts its whole total again.
+
+- **It starts when you upgrade.** Earlier reports were never saved.
+- **Restarts are recognised** by the reported `pid` and its start time. Without a usable pid (none sent, a different PID namespace, or Windows), a restart is noticed only when a total goes down, so a restarted agent that has already passed its old total is undercounted.
+- **Send running totals** (the bundled clients do). Usage is placed at the time of the report that carried it, so anything used while agentctl was down lands on the day of the next report. Usage after an agent's last delivered report is lost.
+- **Cost** is your `cost_usd` if you send it, which is exact. Otherwise each increase is priced at the model named in that report; for a model with a long-context price tier, a large increase can be charged at the higher rate even though each request was small.
+- **No request counts**, because reports do not carry them.
+- **Counted twice** if an agent both reports and writes a Claude Code or Codex transcript. For such an agent, report status and events but never add usage or cost.
+- Run only one agentctl per config directory.
 
 ## Layout
 
@@ -124,7 +137,7 @@ internal/procfs              /proc readers (stat, fds, environ)
 internal/classify            agent / MCP rules
 internal/netwatch            /proc/net/tcp{,6} + endpoint resolution
 internal/transcript          Claude Code + Codex tailers, session discovery, per-file usage extraction
-internal/usage               usage history: scans transcripts, buckets by local day
+internal/usage               usage history: scans transcripts, saves what reports add, buckets by local day
 internal/pricing             price table, cost
 internal/monitor             discovery loop, status, ingest, controls, event hub
 internal/control             pidfd-guarded signals, tmux focus

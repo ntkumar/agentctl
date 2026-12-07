@@ -1,8 +1,8 @@
 // Package usage reports token usage and cost over time (per day, rolled up to
-// weeks and months by the dashboard) by reading the transcripts that Claude Code
-// and Codex CLI already keep on disk. It records nothing of its own, so it works
-// retroactively and survives restarts. Agents that only report over the API have
-// no transcript and are not covered.
+// weeks and months by the dashboard). For Claude Code and Codex CLI it reads the
+// transcripts they already keep on disk, so it records nothing for them and works
+// retroactively. Agents that report over the API have no transcript: a Recorder
+// saves what their reports add, from the time it is switched on.
 package usage
 
 import (
@@ -23,7 +23,7 @@ import (
 // Row is the usage of one model from one source on one local calendar day.
 type Row struct {
 	Date           string        `json:"date"`   // YYYY-MM-DD in the daemon's time zone
-	Source         string        `json:"source"` // claude | codex
+	Source         string        `json:"source"` // claude | codex | report (which has no request count)
 	Model          string        `json:"model"`
 	Requests       int           `json:"requests"`
 	Usage          pricing.Usage `json:"usage"`
@@ -53,6 +53,7 @@ type Options struct {
 	Getenv    func(string) string // default os.Getenv; injectable for tests
 	Now       func() time.Time    // default time.Now
 	ExtraDirs []string            // additional Claude config dirs (tests, future config)
+	Reports   *Recorder           // usage of agents that report over the API; may be nil
 }
 
 // Tracker scans lazily in the background and serves the last completed result.
@@ -115,6 +116,13 @@ func (t *Tracker) Snapshot(days int) Report {
 	}
 	rows := t.rows
 	t.mu.Unlock()
+	if t.o.Reports != nil {
+		// Held in memory, so always current and independent of the transcript scan.
+		if extra := t.o.Reports.rows(t.o.Loc); len(extra) > 0 {
+			rows = append(append([]Row{}, rows...), extra...)
+			sortRows(rows)
+		}
+	}
 
 	if start {
 		go func() { t.scan() }()
@@ -272,6 +280,13 @@ func (t *Tracker) aggregate(files map[string]*fileEntry) []Row {
 	for _, r := range acc {
 		rows = append(rows, *r)
 	}
+	sortRows(rows)
+	return rows
+}
+
+// sortRows orders by date (which Snapshot relies on to cut the window), then
+// source and model.
+func sortRows(rows []Row) {
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
 		if a.Date != b.Date {
@@ -282,7 +297,6 @@ func (t *Tracker) aggregate(files map[string]*fileEntry) []Row {
 		}
 		return a.Model < b.Model
 	})
-	return rows
 }
 
 type rec struct {

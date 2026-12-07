@@ -119,6 +119,9 @@ type Options struct {
 	ReportTimeout   time.Duration
 	Hub             *Hub
 	Log             *slog.Logger
+	// OnReport, if set, receives each accepted report's usage, in the order the
+	// reports were applied. It is called without the monitor's state lock held.
+	OnReport func(ReportSample)
 }
 
 type tracked struct {
@@ -145,6 +148,7 @@ type Monitor struct {
 	codexIdx *transcript.CodexIndex
 	kick     chan struct{}
 
+	ingestMu sync.Mutex // orders reports end to end, including OnReport
 	mu       sync.Mutex
 	tracked  map[string]*tracked
 	prevCPU  map[string]uint64 // proc key -> ticks

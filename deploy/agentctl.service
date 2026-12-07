@@ -12,7 +12,8 @@ ExecStart=%h/.local/bin/agentctl serve
 Restart=on-failure
 RestartSec=3
 # The daemon must see and signal your own processes, so no PrivateTmp,
-# ProtectProc or PID namespacing. It only needs read access to $HOME.
+# ProtectProc or PID namespacing. It only needs to read $HOME and write its own
+# config directory (token and usage history).
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadOnlyPaths=%h

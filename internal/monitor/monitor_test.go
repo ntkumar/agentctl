@@ -330,3 +330,32 @@ func TestNoProcessDiscoveryPlatform(t *testing.T) {
 		t.Fatal("control must be refused for an agent with no verified process")
 	}
 }
+
+func TestOnReportSample(t *testing.T) {
+	var got []ReportSample
+	m, err := New(Options{Hub: NewHub(10), Prices: pricing.NewTable(nil), Home: t.TempDir(),
+		Classifier: classify.New(nil), OnReport: func(s ReportSample) { got = append(got, s) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(r Report) {
+		t.Helper()
+		if err := m.Ingest(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(Report{ID: "a", Model: "claude-haiku-4-5", PID: os.Getpid(), Usage: &ReportUsage{Input: 5}})
+	must(Report{ID: "a"}) // status only: model is remembered, no usage is implied
+	if err := m.Ingest(Report{ID: "bad id"}); err == nil || len(got) != 2 {
+		t.Fatalf("rejected report reached the hook: err=%v n=%d", err, len(got))
+	}
+	if got[0].ID != "a" || got[0].Usage == nil || got[0].Usage.Input != 5 || got[0].Cost != nil {
+		t.Fatalf("first: %+v", got[0])
+	}
+	if runtime.GOOS != "windows" && got[0].Run == "" {
+		t.Fatal("no run identity for a live pid")
+	}
+	if got[1].Usage != nil || got[1].Model != "claude-haiku-4-5" {
+		t.Fatalf("second: %+v", got[1])
+	}
+}

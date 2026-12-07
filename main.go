@@ -118,8 +118,27 @@ func run(args []string) error {
 		go nw.RunResolver(ctx, 5*time.Minute)
 	}
 
+	// Listening first means a second daemon on this address stops here, before it
+	// can rewrite the running one's usage history.
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
+	// Reporting agents leave no transcript, so what their reports add is saved here.
+	var reports *usage.Recorder
+	var onReport func(monitor.ReportSample)
+	if r, err := usage.OpenRecorder(filepath.Join(dir, "usage-reports.jsonl"), pricing.NewTable(cfg.Pricing), log); err != nil {
+		log.Warn("usage history for reporting agents is off", "err", err)
+	} else {
+		reports = r
+		onReport = func(s monitor.ReportSample) { r.Record(usage.Sample(s)) }
+	}
+
 	hub := monitor.NewHub(2000)
 	mon, err := monitor.New(monitor.Options{
+		OnReport:        onReport,
 		ProcRoot:        *procRoot,
 		Home:            home,
 		Interval:        cfg.Interval.Duration,
@@ -142,7 +161,7 @@ func run(args []string) error {
 		return err
 	}
 	api := server.New(mon, hub, token, ui, log)
-	api.SetUsage(usage.New(usage.Options{Home: home, Prices: pricing.NewTable(cfg.Pricing), Log: log}))
+	api.SetUsage(usage.New(usage.Options{Home: home, Prices: pricing.NewTable(cfg.Pricing), Log: log, Reports: reports}))
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           api.Handler(),
@@ -150,10 +169,6 @@ func run(args []string) error {
 		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends SSE streams on shutdown
 		IdleTimeout:       120 * time.Second,
 		// No WriteTimeout: /api/v1/stream is long-lived.
-	}
-	ln, err := net.Listen("tcp", cfg.Addr)
-	if err != nil {
-		return err
 	}
 	log.Info("agentctl listening", "addr", ln.Addr().String(), "version", version)
 	fmt.Fprintf(os.Stderr, "\n  Open: %s\n\n", url)

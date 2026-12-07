@@ -564,12 +564,15 @@ const bucketTitle = (key, gran) => gran === "week" ? "Week of " + bucketLabel(ke
   ? parseYMD(key + "-01").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })
   : parseYMD(key).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 
-// usageModel summarises the whole range per model and picks the legend order.
+// The same model can appear under more than one source, and those stay separate.
+const seriesKey = (r) => r.source + "\n" + r.model;
+
+// usageModels summarises the whole range per source and model and picks the legend order.
 function usageModels(rows, metric) {
   const by = new Map();
   for (const r of rows) {
-    let m = by.get(r.model);
-    if (!m) by.set(r.model, m = { model: r.model, source: r.source, requests: 0, tokens: 0, cost: 0, unpriced: 0 });
+    let m = by.get(seriesKey(r));
+    if (!m) by.set(seriesKey(r), m = { model: r.model, source: r.source, requests: 0, tokens: 0, cost: 0, unpriced: 0 });
     m.requests += r.requests; m.tokens += tokTotal(r.usage); m.cost += r.cost_usd; m.unpriced += r.unpriced_tokens || 0;
   }
   const key = (m) => metric === "cost" ? m.cost : m.tokens;
@@ -581,7 +584,7 @@ function usageBuckets(rep, gran, metric, shown) {
   const startKey = bucketKey(rep.from || today, gran);
   let endKey = bucketKey(rep.to && rep.to > today ? rep.to : today, gran);
   if (endKey < startKey) endKey = startKey;
-  const series = new Map(shown.slice(0, TOP_MODELS).map((m, i) => [m.model, i]));
+  const series = new Map(shown.slice(0, TOP_MODELS).map((m, i) => [seriesKey(m), i]));
   const mk = (key) => ({ key, cost: 0, tokens: 0, requests: 0, seg: new Array(TOP_MODELS + 1).fill(0), unpriced: 0 });
   const map = new Map();
   for (let k = startKey, n = 0; n < MAX_BUCKETS; k = nextKey(k, gran), n++) { map.set(k, mk(k)); if (k >= endKey) break; }
@@ -590,7 +593,7 @@ function usageBuckets(rep, gran, metric, shown) {
     let b = map.get(k);
     if (!b) map.set(k, b = mk(k));
     const v = metric === "cost" ? r.cost_usd : tokTotal(r.usage);
-    b.seg[series.has(r.model) ? series.get(r.model) : TOP_MODELS] += v;
+    b.seg[series.has(seriesKey(r)) ? series.get(seriesKey(r)) : TOP_MODELS] += v;
     b.cost += r.cost_usd; b.tokens += tokTotal(r.usage); b.requests += r.requests; b.unpriced += r.unpriced_tokens || 0;
   }
   return [...map.values()].sort((a, b) => a.key < b.key ? -1 : 1);
@@ -659,7 +662,7 @@ function renderUsage() {
   if (rep.scanning) { root.replaceChildren(controls, usageEmpty("Scanning transcripts…", "Reading your Claude Code and Codex session logs. This only takes a moment.")); return; }
   if (!rep.rows.length) {
     root.replaceChildren(controls, usageEmpty("No usage in this range",
-      rep.files ? "Try a longer range." : "No transcripts found. History is read from ~/.claude/projects and ~/.codex/sessions."));
+      rep.files ? "Try a longer range." : "No transcripts or reports yet. History is read from ~/.claude/projects and ~/.codex/sessions, and saved from agents that report over the API."));
     return;
   }
 
@@ -674,12 +677,14 @@ function renderUsage() {
   const tiles = h("div", { class: "summary" },
     tile("t-cost", fmtUSD(cost) + (unpriced ? "+" : ""), unpriced ? "Cost (partial)" : "Cost", unpriced ? fmtTok(unpriced) + " tokens have no price entry and are not in this total" : null),
     tile("t-tokens", fmtTok(tokens), "Tokens"),
-    tile("t-agents", fmtInt(reqs), "Requests"),
+    tile("t-agents", fmtInt(reqs), "Requests", "From transcripts; reports carry no request count"),
     tile("t-active", fmtUSD(cost / days), "Avg cost / day", "Over " + days + " days"),
     tile("t-waiting", peak.cost > 0 ? fmtUSD(peak.cost) : "—", "Peak " + u.gran, peak.cost > 0 ? bucketTitle(peak.key, u.gran) : null));
 
   const legend = h("div", { class: "ulegend" });
-  shown.slice(0, TOP_MODELS).forEach((m, i) => legend.append(h("span", { class: "s" + i }, h("span", { class: "sw" }), m.model)));
+  const twice = (name) => models.filter((m) => m.model === name).length > 1;
+  shown.slice(0, TOP_MODELS).forEach((m, i) => legend.append(h("span", { class: "s" + i }, h("span", { class: "sw" }),
+    twice(m.model) ? m.model + " (" + m.source + ")" : m.model)));
   const hasOther = shown.length > TOP_MODELS;
   if (hasOther) legend.append(h("span", { class: "s5" }, h("span", { class: "sw" }), "Other (" + (shown.length - TOP_MODELS) + ")"));
   const note = u.metric === "cost" && unpriced > 0
@@ -696,13 +701,13 @@ function renderUsage() {
     h("thead", {}, h("tr", {}, th("Model"), th("Source"), th("Requests", "num"), th("Tokens", "num"), th("Cost", "num"))),
     h("tbody", {}, models.map((m) => h("tr", {},
       h("td", { class: "mono" }, m.model), h("td", {}, m.source),
-      h("td", { class: "num" }, fmtInt(m.requests)), h("td", { class: "num" }, fmtTok(m.tokens)),
+      h("td", { class: "num" + (m.source === "report" ? " na" : "") }, m.source === "report" ? "n/a" : fmtInt(m.requests)), h("td", { class: "num" }, fmtTok(m.tokens)),
       h("td", { class: "num" + (m.cost === 0 && m.unpriced ? " na" : "") }, m.cost === 0 && m.unpriced ? "n/a" : fmtUSD(m.cost) + (m.unpriced ? "+" : ""))))));
 
   const when = rep.generated_at && !rep.generated_at.startsWith("0001") ? " · updated " + ago(rep.generated_at) : "";
   const foot = h("div", { class: "footnote" },
     `Read from ${fmtInt(rep.files)} transcript file${rep.files === 1 ? "" : "s"} on this machine (Claude Code and Codex CLI)${when}. ` +
-    "Agents that only report over the API have no transcript and are not included. Days use this machine's time zone (" + rep.tz + "); weeks start on Monday.");
+    "Agents that report over the API are included from the time agentctl began saving their reports. Days use this machine's time zone (" + rep.tz + "); weeks start on Monday.");
   root.replaceChildren(controls, tiles, card, ...(note ? [note] : []), table, foot);
 }
 

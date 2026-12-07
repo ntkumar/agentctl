@@ -89,11 +89,34 @@ func (r *Report) validate() error {
 	return nil
 }
 
+// ReportSample is what usage history needs from one report.
+type ReportSample struct {
+	ID    string
+	Run   string // process id and start time; empty when the report has no usable pid
+	Model string
+	Usage *pricing.Usage // running total, nil if the report carried none
+	Cost  *float64       // running total, nil if the agent did not price itself
+	At    time.Time
+}
+
 // Ingest applies a heartbeat. It is the only way platform agents appear.
 func (m *Monitor) Ingest(r Report) error {
 	if err := r.validate(); err != nil {
 		return err
 	}
+	// Totals must reach OnReport in the order applied: an older one arriving after a
+	// newer one would look like a restarted counter.
+	m.ingestMu.Lock()
+	defer m.ingestMu.Unlock()
+	sample := m.applyReport(r)
+	if m.o.OnReport != nil {
+		m.o.OnReport(sample)
+	}
+	return nil
+}
+
+// applyReport updates the live view from a validated report.
+func (m *Monitor) applyReport(r Report) ReportSample {
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -167,5 +190,18 @@ func (m *Monitor) Ingest(r Report) error {
 		a.ExitedAt, a.Status = &x, StatusExited
 		m.emit(t, "lifecycle", "done", now, false)
 	}
-	return nil
+
+	s := ReportSample{ID: r.ID, Model: a.Model, At: now}
+	if a.PID > 0 {
+		s.Run = fmt.Sprintf("%d:%d", a.PID, t.startTicks)
+	}
+	if r.Usage != nil {
+		u := a.Usage
+		s.Usage = &u
+	}
+	if r.CostUSD != nil {
+		c := *r.CostUSD
+		s.Cost = &c
+	}
+	return s
 }
