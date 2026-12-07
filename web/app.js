@@ -260,7 +260,6 @@ function buildCard(a, kids) {
     h("div", { class: "card-foot" },
       a.model && h("span", { class: "tag mono", title: a.model }, a.model),
       a.pid && h("span", { class: "tag mono" }, "pid " + a.pid),
-      a.unit && h("span", { class: "tag mono", title: `${a.unit_scope} unit ${a.unit}` }, a.unit),
       live && validTime(a.started_at) && h("span", { class: "tag" }, "up " + fmtDur(Date.now() - Date.parse(a.started_at))),
       (a.conns || []).length > 0 && h("span", { class: "tag", title: a.conns.map((c) => c.host).join(", ") }, `${a.conns.length} conn`),
       kids.map((k) => h("span", { class: "tag link", title: `${k.name} (${k.status})`, onclick: (ev) => { ev.stopPropagation(); select(k.id); } }, "MCP · " + k.name)),
