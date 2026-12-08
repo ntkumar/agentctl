@@ -57,6 +57,8 @@ Then add an `openshell` block to `~/.config/agentctl/config.json` and restart ag
 
 Versions before 0.7.0 refuse to start when the config has an `openshell` block, so remove it if you downgrade.
 
+To try it with throwaway sandboxes, see [scripts/openshell-test](../scripts/openshell-test/README.md).
+
 ## What you see
 
 **Sandbox list.** Under the agents: each sandbox's name, phase, exit code, number of agents and number of denied connections. The search box does not filter this list.
