@@ -221,6 +221,22 @@ function renderWarnings() {
   w.classList.toggle("hidden", list.length === 0);
 }
 
+// ---- sandboxes -----------------------------------------------------------
+const PHASE_CLASS = { Ready: "active", Provisioning: "waiting", Error: "error" };
+
+// OpenShell sandboxes, as the gateway reports them. Read-only.
+function renderSandboxes() {
+  const list = (ui.state && ui.state.sandboxes) || [];
+  if (!list.length) { $("sandboxes").replaceChildren(); return; }
+  const rows = list.map((s) => h("li", { class: "sandbox" },
+    h("span", { class: "name", title: s.id }, s.name),
+    h("span", { class: "st st-" + (PHASE_CLASS[s.phase] || "idle") }, h("span", { class: "dot" }), s.phase),
+    s.exit_code == null ? null : h("span", { class: "exit" }, "exit " + s.exit_code)));
+  $("sandboxes").replaceChildren(h("section", { class: "group" },
+    h("h2", {}, "OpenShell sandboxes", h("span", { class: "count" }, list.length)),
+    h("ul", { class: "sandboxes" }, rows)));
+}
+
 // ---- cards ---------------------------------------------------------------
 const RANK = { waiting: 0, error: 1, active: 2, stale: 3, paused: 4, idle: 5, zombie: 6, exited: 9 };
 
@@ -464,7 +480,7 @@ function applyState(st) {
   for (const id of ui.hist.keys()) if (!live.has(id)) ui.hist.delete(id);
   if (ui.selected && !live.has(ui.selected)) ui.selected = null;
   if (ui.cursor && !live.has(ui.cursor)) ui.cursor = null;
-  renderSummary(); renderWarnings(); renderBoard(); renderDrawer();
+  renderSummary(); renderWarnings(); renderBoard(); renderSandboxes(); renderDrawer();
   document.title = st.totals.waiting > 0 ? `(${st.totals.waiting}) agentctl` : "agentctl";
 }
 

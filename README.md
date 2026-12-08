@@ -74,6 +74,23 @@ systemd-run --user --pty --same-dir --collect --unit=my-agent claude
 
 The service gets the user manager's environment, not your shell's, so variables you exported there are missing unless you pass them with `--setenv`.
 
+## OpenShell sandboxes
+
+On Linux, agentctl can list [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes and their phases under the agents. It is off until you add this to your config:
+
+```json
+"openshell": {
+  "cli": "/usr/local/bin/openshell",
+  "env": {},
+  "interval": "10s"
+}
+```
+
+- `cli` is the absolute path of the `openshell` binary. `env` adds variables to its environment, such as `XDG_CONFIG_HOME`, `OPENSHELL_GATEWAY` or `OPENSHELL_WORKSPACE`; a service does not see what you export in a shell.
+- agentctl only runs `sandbox list`, so only the CLI's current workspace is shown. It never starts, stops or deletes a sandbox, and needs no Docker access. The CLI's own gateway credentials do allow more than listing.
+- Agents running inside a sandbox are not yet linked to it. Pause, Stop and Kill act on their processes without OpenShell knowing, so the phase may not change.
+- If the CLI fails, the list is emptied and the error is shown at the top of the page. Checked against the JSON output of OpenShell 0.1.11.
+
 ## Platform agents
 
 ```python
@@ -169,6 +186,7 @@ internal/procfs              /proc readers (stat, fds, environ)
 internal/classify            agent / MCP rules
 internal/netwatch            /proc/net/tcp{,6} + endpoint resolution
 internal/transcript          Claude Code + Codex tailers, session discovery, per-file usage extraction
+internal/openshell           OpenShell sandbox list, through the openshell CLI
 internal/usage               usage history: scans transcripts, saves what reports add, buckets by local day
 internal/pricing             price table, cost
 internal/monitor             discovery loop, status, ingest, controls, event hub

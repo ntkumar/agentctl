@@ -18,6 +18,7 @@ import (
 	"github.com/ntkumar/agentctl/internal/classify"
 	"github.com/ntkumar/agentctl/internal/control"
 	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/openshell"
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/procfs"
 	"github.com/ntkumar/agentctl/internal/sysproc"
@@ -110,6 +111,8 @@ type State struct {
 	Agents      []Agent   `json:"agents"`
 	Totals      Totals    `json:"totals"`
 	Warnings    []string  `json:"warnings,omitempty"`
+	// Sandboxes are OpenShell sandboxes, when that is configured.
+	Sandboxes []openshell.Sandbox `json:"sandboxes,omitempty"`
 }
 
 // Options configures a Monitor.
@@ -131,6 +134,9 @@ type Options struct {
 	// OnReport, if set, receives each accepted report's usage, in the order the
 	// reports were applied. It is called without the monitor's state lock held.
 	OnReport func(ReportSample)
+	// Sandboxes, if set, is polled every SandboxInterval while Run runs.
+	Sandboxes       SandboxLister
+	SandboxInterval time.Duration
 }
 
 type tracked struct {
@@ -162,6 +168,9 @@ type tracked struct {
 
 // Monitor owns all discovery state. Exported methods are goroutine-safe.
 type Monitor struct {
+	sandboxes  []openshell.Sandbox // guarded by mu, as is sandboxErr
+	sandboxErr string
+
 	o        Options
 	sys      sysproc.Source
 	selfPID  int
@@ -197,6 +206,9 @@ func New(o Options) (*Monitor, error) {
 	}
 	if o.Log == nil {
 		o.Log = slog.Default()
+	}
+	if o.SandboxInterval <= 0 {
+		o.SandboxInterval = 10 * time.Second
 	}
 	if o.Sys == nil {
 		s, err := sysproc.New(o.ProcRoot)
@@ -235,6 +247,9 @@ func (m *Monitor) Run(ctx context.Context) {
 		m.resolveUnits(ctx, time.Now()) // after Tick: it runs systemctl
 	}
 	pass()
+	if m.o.Sandboxes != nil {
+		go m.runSandboxes(ctx) // after the first pass, so there is a snapshot to add to
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -866,6 +881,10 @@ func (m *Monitor) snapshotLocked(now time.Time) *State {
 		st.Warnings = append(st.Warnings, m.notice)
 	}
 	st.Warnings = append(st.Warnings, m.warnings...)
+	if m.sandboxErr != "" {
+		st.Warnings = append(st.Warnings, m.sandboxErr)
+	}
+	st.Sandboxes = slices.Clone(m.sandboxes)
 	for _, t := range m.tracked {
 		a := t.a
 		a.Conns = append([]netwatch.Conn(nil), a.Conns...)

@@ -25,6 +25,7 @@ import (
 	"github.com/ntkumar/agentctl/internal/config"
 	"github.com/ntkumar/agentctl/internal/monitor"
 	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/openshell"
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/server"
 	"github.com/ntkumar/agentctl/internal/usage"
@@ -136,8 +137,20 @@ func run(args []string) error {
 		onReport = func(s monitor.ReportSample) { r.Record(usage.Sample(s)) }
 	}
 
+	var sandboxes monitor.SandboxLister
+	var sandboxEvery time.Duration
+	if o := cfg.OpenShell; o != nil {
+		if runtime.GOOS == "linux" {
+			sandboxes, sandboxEvery = openshell.New(openshell.Command(o.CLI, o.Env)), o.Interval.Duration
+		} else {
+			log.Warn("config: openshell is only supported on Linux; ignoring it")
+		}
+	}
+
 	hub := monitor.NewHub(2000)
 	mon, err := monitor.New(monitor.Options{
+		Sandboxes:       sandboxes,
+		SandboxInterval: sandboxEvery,
 		OnReport:        onReport,
 		ProcRoot:        *procRoot,
 		Home:            home,
