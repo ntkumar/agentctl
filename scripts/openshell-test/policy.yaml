@@ -1,0 +1,16 @@
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/usr, /lib, /etc, /var/log, /proc, /dev/urandom]
+  read_write: [/tmp, /dev/null]
+network_policies:
+  test_site:
+    name: test_site
+    endpoints:
+      - host: example.com
+        port: 80
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /usr/bin/bash

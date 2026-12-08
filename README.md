@@ -14,6 +14,7 @@ A local control center for every AI agent running on your machine. One static Go
 | **MCP servers** | argv patterns (`*-mcp-*`, `@modelcontextprotocol/*`, `claude mcp serve`, `codex mcp-server`), nested under the agent that spawned them |
 | **Your platform agents** | heartbeat to `POST /api/v1/report` (Python and Go clients included) |
 | **Any other LLM-calling process** | established TCP sockets to resolved model-API IPs, or to local model ports (Ollama 11434, LM Studio 1234) |
+| **[OpenShell sandboxes](docs/openshell.md)** (Linux, opt-in) | the `openshell` command, with agents inside matched through `/proc` |
 
 For each agent you get status (active, waiting for input, tool pending, paused, idle), CPU and RSS for the whole process tree, model, tokens and cost, a live activity feed (prompts, tool calls with their arguments, errors, new model connections), and controls: **Pause** (SIGSTOP the tree), **Resume**, **Stop** (SIGTERM), **Kill** (SIGKILL the tree) and **Focus** (switch tmux to the agent's pane).
 
@@ -76,23 +77,9 @@ The service gets the user manager's environment, not your shell's, so variables 
 
 ## OpenShell sandboxes
 
-On Linux, agentctl can list [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes and their phases under the agents. It is off until you add this to your config:
+On Linux, agentctl can list [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes, tag the agents running in them and show what each sandbox's network policy allowed or denied. Sandboxed agents work differently from the others: they have no tokens or cost here, and Pause, Stop and Kill bypass OpenShell. It is off until configured.
 
-```json
-"openshell": {
-  "cli": "/usr/local/bin/openshell",
-  "env": {},
-  "interval": "10s",
-  "namespace": "default"
-}
-```
-
-- `cli` is the absolute path of the `openshell` binary. `env` adds variables to its environment, such as `XDG_CONFIG_HOME`, `OPENSHELL_GATEWAY` or `OPENSHELL_WORKSPACE`; a service does not see what you export in a shell.
-- agentctl only runs `sandbox list` and, for each Ready sandbox, `logs --tail`, so only the CLI's current workspace is shown. It never starts, stops or deletes a sandbox, and needs no Docker access. The CLI's own gateway credentials do allow more than listing.
-- With the Docker driver, an agent running in a listed sandbox is tagged with its name. agentctl matches the volume mounted in the sandbox's container, read from `/proc`. `namespace` must match the driver's `sandbox_label` (default `default`). The volume naming is OpenShell's own and not documented: if it changes, agents are left untagged. Other drivers are not matched, and neither is Docker with the `cgroupfs` cgroup driver, as it has no `docker-<id>.scope` units.
-- **Network decisions** from each sandbox's log appear in the activity feed (type Network), and the sandbox list counts the denied ones. A decision is shown once per sandbox, with at most 20 new ones a minute; for HTTP requests only the method, scheme and host are kept. They are held in memory only: they are lost when agentctl restarts, some can be missed while a stream reconnects, and OpenShell itself keeps a short log. The text comes from inside the sandbox, so treat it as a hint, not an audit trail. At most 32 sandboxes are followed.
-- Pause, Stop and Kill act on an agent's processes without OpenShell knowing, so the sandbox's phase may not change.
-- If the CLI fails, the list is emptied and the error is shown at the top of the page. Checked against the JSON output of OpenShell 0.1.11.
+See **[OpenShell sandboxes](docs/openshell.md)** for setup, what you see, security and troubleshooting.
 
 ## Platform agents
 
