@@ -18,6 +18,7 @@ import (
 	"github.com/ntkumar/agentctl/internal/classify"
 	"github.com/ntkumar/agentctl/internal/control"
 	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/openshell"
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/procfs"
 	"github.com/ntkumar/agentctl/internal/sysproc"
@@ -68,10 +69,13 @@ type Agent struct {
 	User         uint32              `json:"uid"`
 	TTY          string              `json:"tty,omitempty"`
 	TmuxPane     string              `json:"tmux_pane,omitempty"`
+	ForeignCwd   bool                `json:"foreign_cwd,omitempty"`  // Cwd is not that directory here (container)
 	Unit         string              `json:"unit,omitempty"`         // systemd service or scope (Linux)
 	UnitScope    string              `json:"unit_scope,omitempty"`   // system | user
 	UnitMemory   uint64              `json:"unit_memory,omitempty"`  // bytes incl. file cache; only for a unit of the agent's own
 	UnitControl  bool                `json:"unit_control,omitempty"` // controls act on the whole unit
+	Sandbox      string              `json:"sandbox,omitempty"`      // OpenShell sandbox name (Docker driver)
+	SandboxID    string              `json:"sandbox_id,omitempty"`
 	StartedAt    time.Time           `json:"started_at"`
 	ExitedAt     *time.Time          `json:"exited_at,omitempty"`
 	Status       string              `json:"status"`
@@ -109,6 +113,8 @@ type State struct {
 	Agents      []Agent   `json:"agents"`
 	Totals      Totals    `json:"totals"`
 	Warnings    []string  `json:"warnings,omitempty"`
+	// Sandboxes are OpenShell sandboxes, when that is configured.
+	Sandboxes []SandboxState `json:"sandboxes,omitempty"`
 }
 
 // Options configures a Monitor.
@@ -130,6 +136,11 @@ type Options struct {
 	// OnReport, if set, receives each accepted report's usage, in the order the
 	// reports were applied. It is called without the monitor's state lock held.
 	OnReport func(ReportSample)
+	// Sandboxes, if set, is polled every SandboxInterval while Run runs.
+	Sandboxes        SandboxLister
+	SandboxInterval  time.Duration
+	SandboxNamespace string // the gateway's sandbox_label; default openshell.DefaultNamespace
+	SandboxLogs      LogFollower
 }
 
 type tracked struct {
@@ -138,6 +149,7 @@ type tracked struct {
 	argv       []string
 	tsKind     string // transcript format
 	env        map[string]string
+	tmuxPane   string // from env
 	tailer     *transcript.Tailer
 	sidPending bool // session id known from fds but file not written yet
 	seenConns  map[string]bool
@@ -160,6 +172,16 @@ type tracked struct {
 
 // Monitor owns all discovery state. Exported methods are goroutine-safe.
 type Monitor struct {
+	sandboxes  []openshell.Sandbox // guarded by mu, as is sandboxErr
+	sandboxErr string
+	volumes    map[string]openshell.Sandbox // channel volume name -> sandbox
+	scopes     map[string]*scopeVolume      // by container cgroup
+
+	netlog      map[string]*sandboxNet // by sandbox id; guarded by mu, as is streamsFull
+	streamsFull bool
+	streams     sync.WaitGroup // sandbox polling and log followers
+	streamDelay time.Duration  // first reconnect delay
+
 	o        Options
 	sys      sysproc.Source
 	selfPID  int
@@ -196,6 +218,9 @@ func New(o Options) (*Monitor, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
+	if o.SandboxInterval <= 0 {
+		o.SandboxInterval = 10 * time.Second
+	}
 	if o.Sys == nil {
 		s, err := sysproc.New(o.ProcRoot)
 		if err != nil {
@@ -220,11 +245,12 @@ func New(o Options) (*Monitor, error) {
 		selfUnit: selfUnit,
 		o:        o, sys: o.Sys, notice: notice, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
 		codexIdx: transcript.NewCodexIndex(), kick: make(chan struct{}, 1),
-		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{},
+		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{}, scopes: map[string]*scopeVolume{},
+		netlog: map[string]*sandboxNet{}, streamDelay: streamMin,
 	}, nil
 }
 
-// Run ticks until ctx is cancelled.
+// Run ticks until ctx is cancelled, then waits for what it started.
 func (m *Monitor) Run(ctx context.Context) {
 	t := time.NewTicker(m.o.Interval)
 	defer t.Stop()
@@ -233,9 +259,14 @@ func (m *Monitor) Run(ctx context.Context) {
 		m.resolveUnits(ctx, time.Now()) // after Tick: it runs systemctl
 	}
 	pass()
+	if m.o.Sandboxes != nil {
+		m.streams.Add(1)
+		go m.runSandboxes(ctx) // after the first pass, so there is a snapshot to add to
+	}
 	for {
 		select {
 		case <-ctx.Done():
+			m.streams.Wait() // so that no CLI process is left running
 			return
 		case <-t.C:
 		case <-m.kick:
@@ -413,18 +444,29 @@ func (m *Monitor) Tick(now time.Time) {
 				TTY: p.TTY, StartedAt: m.startTime(p.StartTicks),
 			}
 			if _, pane, ok := control.TmuxTarget(t.env); ok {
-				t.a.TmuxPane = pane
+				t.tmuxPane = pane
 			}
 			m.tracked[id] = t
 			m.emit(t, "lifecycle", "discovered "+kindLabel(r.Kind)+" pid "+fmt.Sprint(pid), now, false)
 		}
 		t.lastSeen = now
 		m.setUnit(t, pid) // every pass: a process can be moved to a new unit after it starts
+		m.setSandbox(t, procs)
 		if p.Cwd != "" {
 			t.a.Cwd = p.Cwd
 		} else if !t.cwdTried && m.canInspect(p) { // platforms where Scan cannot supply it cheaply
 			t.cwdTried = true
 			t.a.Cwd = m.sys.Cwd(pid)
+		}
+		if c, ok := m.sys.(sysproc.CwdChecker); ok && m.canInspect(p) {
+			if foreign, known := c.ForeignCwd(pid); known {
+				t.a.ForeignCwd = foreign
+			}
+		}
+		// A foreign process chose its own TMUX value, which need not be a pane of ours.
+		t.a.TmuxPane = t.tmuxPane
+		if t.a.ForeignCwd {
+			t.a.TmuxPane = ""
 		}
 		if r.Kind == KindMCP {
 			if owner := nearest(p.PPID, classify.KindAgent); owner != 0 {
@@ -464,11 +506,15 @@ func (m *Monitor) Tick(now time.Time) {
 		}
 
 		t.a.Controls = m.controlsFor(p, t)
-		if t.tsKind != "" && m.canInspect(p) {
+		if t.a.ForeignCwd {
+			// Transcripts are matched by path, and its paths are not ours.
+			dropSession(t)
+		} else if t.tsKind != "" && m.canInspect(p) {
 			withTranscripts = append(withTranscripts, t)
 		}
 		m.setProcStatus(t, p, now)
 	}
+	m.pruneScopes()
 	m.prevCPU = nextCPU
 	m.lastTick = now
 
@@ -728,6 +774,17 @@ func (m *Monitor) setProcStatus(t *tracked, p *procfs.Proc, now time.Time) {
 	}
 }
 
+// dropSession detaches a transcript and everything taken from it.
+func dropSession(t *tracked) {
+	t.sidPending = false
+	if t.tailer == nil && t.a.Session == nil {
+		return
+	}
+	t.tailer, t.a.Session = nil, nil
+	t.a.Model, t.a.Usage, t.a.CostUSD, t.a.Unpriced = "", pricing.Usage{}, 0, false
+	t.a.LastActivity = time.Time{}
+}
+
 // resolveSessions ties transcripts to processes: strong matches (open fd,
 // argv) first, then the newest unclaimed file for the same cwd, assigned to
 // the most recently started process first.
@@ -840,6 +897,10 @@ func (m *Monitor) snapshotLocked(now time.Time) *State {
 		st.Warnings = append(st.Warnings, m.notice)
 	}
 	st.Warnings = append(st.Warnings, m.warnings...)
+	if m.sandboxErr != "" {
+		st.Warnings = append(st.Warnings, m.sandboxErr)
+	}
+	st.Sandboxes = m.sandboxStatesLocked()
 	for _, t := range m.tracked {
 		a := t.a
 		a.Conns = append([]netwatch.Conn(nil), a.Conns...)

@@ -58,6 +58,42 @@ type Config struct {
 	ExitedRetention Duration `json:"exited_retention"`
 	// ReportTimeout marks reported agents stale after no heartbeat.
 	ReportTimeout Duration `json:"report_timeout"`
+	// OpenShell, if present, lists NVIDIA OpenShell sandboxes (Linux).
+	OpenShell *OpenShell `json:"openshell,omitempty"`
+}
+
+// OpenShell says how to run the openshell CLI.
+type OpenShell struct {
+	CLI string `json:"cli"` // absolute path
+	// Env is added to the CLI's environment: a service does not inherit what
+	// is exported in a shell.
+	Env      map[string]string `json:"env,omitempty"`
+	Interval Duration          `json:"interval"` // default 10s, or the scan interval if longer
+	// Namespace must match the sandbox_label of the gateway's Docker driver.
+	Namespace string `json:"namespace,omitempty"` // default "default"
+}
+
+const openShellInterval = 10 * time.Second
+
+func (o *OpenShell) validate(scan time.Duration) error {
+	if !filepath.IsAbs(o.CLI) {
+		return errors.New("openshell.cli must be the absolute path of the openshell binary")
+	}
+	for k := range o.Env {
+		if k == "" || strings.Contains(k, "=") {
+			return fmt.Errorf("openshell.env: bad variable name %q", k)
+		}
+	}
+	if strings.ContainsRune(o.Namespace, 0) {
+		return errors.New("openshell.namespace must not contain NUL")
+	}
+	if o.Interval.Duration == 0 {
+		o.Interval.Duration = max(openShellInterval, scan)
+	}
+	if o.Interval.Duration < max(scan, 2*time.Second) {
+		return errors.New("openshell.interval must be >= 2s and not shorter than interval")
+	}
+	return nil
 }
 
 // Defaults returns the built-in configuration.
@@ -118,6 +154,11 @@ func Load(path string) (Config, error) {
 	}
 	if c.ExitedRetention.Duration < 0 || c.ReportTimeout.Duration <= 0 {
 		return c, fmt.Errorf("%s: exited_retention must be >= 0 and report_timeout > 0", path)
+	}
+	if c.OpenShell != nil {
+		if err := c.OpenShell.validate(c.Interval.Duration); err != nil {
+			return c, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	return c, nil
 }

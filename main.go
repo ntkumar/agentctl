@@ -25,6 +25,7 @@ import (
 	"github.com/ntkumar/agentctl/internal/config"
 	"github.com/ntkumar/agentctl/internal/monitor"
 	"github.com/ntkumar/agentctl/internal/netwatch"
+	"github.com/ntkumar/agentctl/internal/openshell"
 	"github.com/ntkumar/agentctl/internal/pricing"
 	"github.com/ntkumar/agentctl/internal/server"
 	"github.com/ntkumar/agentctl/internal/usage"
@@ -136,25 +137,51 @@ func run(args []string) error {
 		onReport = func(s monitor.ReportSample) { r.Record(usage.Sample(s)) }
 	}
 
+	var sandboxes monitor.SandboxLister
+	var sandboxEvery time.Duration
+	var sandboxNamespace string
+	var sandboxLogs monitor.LogFollower
+	if o := cfg.OpenShell; o != nil {
+		if runtime.GOOS == "linux" {
+			sandboxes, sandboxEvery = openshell.New(openshell.Command(o.CLI, o.Env)), o.Interval.Duration
+			sandboxNamespace = o.Namespace
+			sandboxLogs = openshell.NewLogs(o.CLI, o.Env)
+		} else {
+			log.Warn("config: openshell is only supported on Linux; ignoring it")
+		}
+	}
+
 	hub := monitor.NewHub(2000)
 	mon, err := monitor.New(monitor.Options{
-		OnReport:        onReport,
-		ProcRoot:        *procRoot,
-		Home:            home,
-		Interval:        cfg.Interval.Duration,
-		Classifier:      classify.New(cfg.AgentRules),
-		Net:             nw,
-		Prices:          pricing.NewTable(cfg.Pricing),
-		IgnoreComms:     cfg.IgnoreComms,
-		ExitedRetention: cfg.ExitedRetention.Duration,
-		ReportTimeout:   cfg.ReportTimeout.Duration,
-		Hub:             hub,
-		Log:             log,
+		Sandboxes:        sandboxes,
+		SandboxInterval:  sandboxEvery,
+		SandboxNamespace: sandboxNamespace,
+		SandboxLogs:      sandboxLogs,
+		OnReport:         onReport,
+		ProcRoot:         *procRoot,
+		Home:             home,
+		Interval:         cfg.Interval.Duration,
+		Classifier:       classify.New(cfg.AgentRules),
+		Net:              nw,
+		Prices:           pricing.NewTable(cfg.Pricing),
+		IgnoreComms:      cfg.IgnoreComms,
+		ExitedRetention:  cfg.ExitedRetention.Duration,
+		ReportTimeout:    cfg.ReportTimeout.Duration,
+		Hub:              hub,
+		Log:              log,
 	})
 	if err != nil {
 		return err
 	}
-	go mon.Run(ctx)
+	monDone := make(chan struct{})
+	go func() { defer close(monDone); mon.Run(ctx) }()
+	defer func() { // let it stop the processes it started
+		stop()
+		select {
+		case <-monDone:
+		case <-time.After(3 * time.Second):
+		}
+	}()
 
 	ui, err := fs.Sub(webFS, "web")
 	if err != nil {

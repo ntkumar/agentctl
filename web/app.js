@@ -221,12 +221,38 @@ function renderWarnings() {
   w.classList.toggle("hidden", list.length === 0);
 }
 
+// ---- sandboxes -----------------------------------------------------------
+const PHASE_CLASS = { Ready: "active", Provisioning: "waiting", Error: "error" };
+
+// What the drawer says about an agent's sandbox.
+function sandboxText(a) {
+  const s = ((ui.state && ui.state.sandboxes) || []).find((x) => x.id === a.sandbox_id);
+  return `${a.sandbox}${s ? `  (${s.phase})` : ""}  · Pause, Stop and Kill act on the process; OpenShell is not told`;
+}
+
+// OpenShell sandboxes, as the gateway reports them. Read-only.
+function renderSandboxes() {
+  const list = (ui.state && ui.state.sandboxes) || [];
+  if (!list.length) { $("sandboxes").replaceChildren(); return; }
+  const agents = {};
+  for (const a of ui.state.agents) if (a.sandbox_id && !a.exited_at) agents[a.sandbox_id] = (agents[a.sandbox_id] || 0) + 1;
+  const rows = list.map((s) => h("li", { class: "sandbox" },
+    h("span", { class: "name", title: s.id }, s.name),
+    agents[s.id] ? h("span", { class: "exit" }, agents[s.id] === 1 ? "1 agent" : agents[s.id] + " agents") : null,
+    h("span", { class: "st st-" + (PHASE_CLASS[s.phase] || "idle") }, h("span", { class: "dot" }), s.phase),
+    s.exit_code == null ? null : h("span", { class: "exit" }, "exit " + s.exit_code),
+    s.net_denied ? h("span", { class: "denied", title: `Last: ${s.last_denied}, ${clock(s.last_denied_at)}` }, s.net_denied + " denied") : null));
+  $("sandboxes").replaceChildren(h("section", { class: "group" },
+    h("h2", {}, "OpenShell sandboxes", h("span", { class: "count" }, list.length)),
+    h("ul", { class: "sandboxes" }, rows)));
+}
+
 // ---- cards ---------------------------------------------------------------
 const RANK = { waiting: 0, error: 1, active: 2, stale: 3, paused: 4, idle: 5, zombie: 6, exited: 9 };
 
 function matches(a, q) {
   if (!q) return true;
-  return [a.name, a.cwd, a.model, String(a.pid || ""), a.cmdline, a.id, a.status, a.unit, ...Object.values(a.meta || {})]
+  return [a.name, a.cwd, a.model, String(a.pid || ""), a.cmdline, a.id, a.status, a.unit, a.sandbox, ...Object.values(a.meta || {})]
     .some((s) => (s || "").toLowerCase().includes(q));
 }
 
@@ -270,6 +296,7 @@ function buildCard(a, kids) {
     h("div", { class: "card-foot" },
       a.model && h("span", { class: "tag mono", title: a.model }, a.model),
       a.pid && h("span", { class: "tag mono" }, "pid " + a.pid),
+      a.sandbox && h("span", { class: "tag", title: "OpenShell sandbox" }, "sandbox · " + a.sandbox),
       live && validTime(a.started_at) && h("span", { class: "tag" }, "up " + fmtDur(Date.now() - Date.parse(a.started_at))),
       (a.conns || []).length > 0 && h("span", { class: "tag", title: a.conns.map((c) => c.host).join(", ") }, `${a.conns.length} conn`),
       kids.map((k) => h("span", { class: "tag link", title: `${k.name} (${k.status})`, onclick: (ev) => { ev.stopPropagation(); select(k.id); } }, "MCP · " + k.name)),
@@ -352,16 +379,17 @@ function renderDrawer() {
   const u = a.usage || {};
   const kids = ui.state.agents.filter((k) => k.parent_id === a.id);
   const parent = a.parent_id && ui.state.agents.find((p) => p.id === a.parent_id);
-  const events = ui.feed.filter((e) => e.agent_id === a.id).slice(-8).reverse();
+  const events = ui.feed.filter((e) => concerns(e, a)).slice(-8).reverse();
   const live = !a.exited_at;
   const rows = [
     ["status", `${a.status}${a.status_note ? " — " + a.status_note : ""}`],
     ["id", a.id],
     ["pid", a.pid ? `${a.pid}  (${a.procs} proc${a.procs === 1 ? "" : "s"}, uid ${a.uid})` : null],
     ["unit", a.unit && `${a.unit}  (${a.unit_scope})`],
+    ["sandbox", a.sandbox && sandboxText(a)],
     ["unit memory", a.unit_memory && `${fmtBytes(a.unit_memory)}  (includes file cache)`],
     ["started", validTime(a.started_at) ? new Date(a.started_at).toLocaleString() : null],
-    ["cwd", a.cwd], ["tty", [a.tty, a.tmux_pane && "tmux " + a.tmux_pane].filter(Boolean).join("  ")],
+    ["cwd", a.cwd && a.foreign_cwd ? a.cwd + "  (in the agent's own filesystem)" : a.cwd], ["tty", [a.tty, a.tmux_pane && "tmux " + a.tmux_pane].filter(Boolean).join("  ")],
     ["cmdline", a.cmdline], ["model", a.model],
     ["session", a.session && `${a.session.id || "?"}  [${a.session.match}]`],
     ["transcript", a.session && home(a.session.path)],
@@ -397,6 +425,9 @@ function select(id) {
 }
 
 // ---- feed ----------------------------------------------------------------
+// An agent's events include the network decisions of the sandbox it is in.
+const concerns = (e, a) => e.agent_id === a.id || (!!a.sandbox_id && e.agent_id === "sandbox:" + a.sandbox_id);
+
 function feedItem(e) {
   return h("li", { class: e.sub ? "sub-agent" : "", onclick: () => ui.state && ui.state.agents.some((a) => a.id === e.agent_id) && select(e.agent_id) },
     h("time", { title: new Date(e.time).toLocaleString() }, clock(e.time)),
@@ -407,7 +438,9 @@ function feedItem(e) {
 function feedFilter(e) {
   const t = $("feedType").value;
   if (t && e.type !== t) return false;
-  return !(ui.feedScoped && ui.selected && e.agent_id !== ui.selected);
+  if (!ui.feedScoped || !ui.selected) return true;
+  const a = ui.state && ui.state.agents.find((x) => x.id === ui.selected);
+  return a ? concerns(e, a) : e.agent_id === ui.selected;
 }
 
 function renderFeed() {
@@ -464,7 +497,7 @@ function applyState(st) {
   for (const id of ui.hist.keys()) if (!live.has(id)) ui.hist.delete(id);
   if (ui.selected && !live.has(ui.selected)) ui.selected = null;
   if (ui.cursor && !live.has(ui.cursor)) ui.cursor = null;
-  renderSummary(); renderWarnings(); renderBoard(); renderDrawer();
+  renderSummary(); renderWarnings(); renderBoard(); renderSandboxes(); renderDrawer();
   document.title = st.totals.waiting > 0 ? `(${st.totals.waiting}) agentctl` : "agentctl";
 }
 

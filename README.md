@@ -74,6 +74,26 @@ systemd-run --user --pty --same-dir --collect --unit=my-agent claude
 
 The service gets the user manager's environment, not your shell's, so variables you exported there are missing unless you pass them with `--setenv`.
 
+## OpenShell sandboxes
+
+On Linux, agentctl can list [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandboxes and their phases under the agents. It is off until you add this to your config:
+
+```json
+"openshell": {
+  "cli": "/usr/local/bin/openshell",
+  "env": {},
+  "interval": "10s",
+  "namespace": "default"
+}
+```
+
+- `cli` is the absolute path of the `openshell` binary. `env` adds variables to its environment, such as `XDG_CONFIG_HOME`, `OPENSHELL_GATEWAY` or `OPENSHELL_WORKSPACE`; a service does not see what you export in a shell.
+- agentctl only runs `sandbox list` and, for each Ready sandbox, `logs --tail`, so only the CLI's current workspace is shown. It never starts, stops or deletes a sandbox, and needs no Docker access. The CLI's own gateway credentials do allow more than listing.
+- With the Docker driver, an agent running in a listed sandbox is tagged with its name. agentctl matches the volume mounted in the sandbox's container, read from `/proc`. `namespace` must match the driver's `sandbox_label` (default `default`). The volume naming is OpenShell's own and not documented: if it changes, agents are left untagged. Other drivers are not matched, and neither is Docker with the `cgroupfs` cgroup driver, as it has no `docker-<id>.scope` units.
+- **Network decisions** from each sandbox's log appear in the activity feed (type Network), and the sandbox list counts the denied ones. A decision is shown once per sandbox, with at most 20 new ones a minute; for HTTP requests only the method, scheme and host are kept. They are held in memory only: they are lost when agentctl restarts, some can be missed while a stream reconnects, and OpenShell itself keeps a short log. The text comes from inside the sandbox, so treat it as a hint, not an audit trail. At most 32 sandboxes are followed.
+- Pause, Stop and Kill act on an agent's processes without OpenShell knowing, so the sandbox's phase may not change.
+- If the CLI fails, the list is emptied and the error is shown at the top of the page. Checked against the JSON output of OpenShell 0.1.11.
+
 ## Platform agents
 
 ```python
@@ -129,6 +149,7 @@ The daemon runs as you and can signal your processes, so:
 - **Network detection** reads only agentctl's own network namespace. Containerised agents and traffic sent through an HTTP proxy are invisible to it. Endpoints behind shared CDN IPs, such as OpenAI and Google, are marked `possible` because unrelated traffic to the same IPs can match. Browsers are ignored through `ignore_comms`. If you set that key, it replaces the default list.
 - **Claude Code background sessions** are listed separately from the session that started them. The daemon that hosts them, and its helper processes, are not agents, and their CPU and memory are not counted. Pause, Stop and Kill on the original session leave the daemon and its sessions running. A forked session's live tokens and cost start from the fork, not from the conversation it copied.
 - **Systemd unit** (Linux with cgroup v2) is the service or scope the agent's process is in, and whether the system or a user manager owns it. A unit can be shared: agents started from one terminal or multiplexer may all show the same one. For a detected agent whose unit holds nothing but it and its child processes, CPU comes from the unit, which also counts tool processes too short-lived to be seen between refreshes, and the details show the unit's memory. That figure includes file cache, so it differs from the process memory (RSS). The controls act on the agent's process tree, except as described under [Agents as systemd services](#agents-as-systemd-services).
+- **Containers and sandboxes** (Linux): if an agent's working directory is not the same directory at that path for agentctl, the details say it is in the agent's own filesystem. No transcript is matched to it, so it shows no session, tokens or cost, and **Focus** is not offered.
 - **Frozen** agents (`systemctl freeze` or any other use of the cgroup freezer) show as paused. Except for an agent controlled as a service (below), signals cannot thaw a cgroup, so thaw it with the tool that froze it. Until then only **Kill** is offered, and not for a `.service`: systemd can get stuck if a frozen service with `Restart=` is killed.
 - **Pausing** an agent mid-request can make its API stream time out when you resume it.
 
@@ -168,6 +189,7 @@ internal/procfs              /proc readers (stat, fds, environ)
 internal/classify            agent / MCP rules
 internal/netwatch            /proc/net/tcp{,6} + endpoint resolution
 internal/transcript          Claude Code + Codex tailers, session discovery, per-file usage extraction
+internal/openshell           OpenShell sandbox list and log following, through the openshell CLI
 internal/usage               usage history: scans transcripts, saves what reports add, buckets by local day
 internal/pricing             price table, cost
 internal/monitor             discovery loop, status, ingest, controls, event hub
