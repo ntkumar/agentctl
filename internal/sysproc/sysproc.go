@@ -56,6 +56,13 @@ type Source interface {
 // worth showing to the user (for example "no process discovery").
 type Noticer interface{ Notice() string }
 
+// CwdChecker is optionally implemented by a Source that can tell whether a
+// process's working directory path means the same to the daemon. known is false
+// when that cannot be determined.
+type CwdChecker interface {
+	ForeignCwd(pid int) (foreign, known bool)
+}
+
 // New returns the Source for the running OS. procRoot is only used on Linux.
 func New(procRoot string) (Source, error) {
 	switch runtime.GOOS {

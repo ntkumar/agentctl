@@ -68,6 +68,7 @@ type Agent struct {
 	User         uint32              `json:"uid"`
 	TTY          string              `json:"tty,omitempty"`
 	TmuxPane     string              `json:"tmux_pane,omitempty"`
+	ForeignCwd   bool                `json:"foreign_cwd,omitempty"`  // Cwd is not that directory here (container)
 	Unit         string              `json:"unit,omitempty"`         // systemd service or scope (Linux)
 	UnitScope    string              `json:"unit_scope,omitempty"`   // system | user
 	UnitMemory   uint64              `json:"unit_memory,omitempty"`  // bytes incl. file cache; only for a unit of the agent's own
@@ -138,6 +139,7 @@ type tracked struct {
 	argv       []string
 	tsKind     string // transcript format
 	env        map[string]string
+	tmuxPane   string // from env
 	tailer     *transcript.Tailer
 	sidPending bool // session id known from fds but file not written yet
 	seenConns  map[string]bool
@@ -413,7 +415,7 @@ func (m *Monitor) Tick(now time.Time) {
 				TTY: p.TTY, StartedAt: m.startTime(p.StartTicks),
 			}
 			if _, pane, ok := control.TmuxTarget(t.env); ok {
-				t.a.TmuxPane = pane
+				t.tmuxPane = pane
 			}
 			m.tracked[id] = t
 			m.emit(t, "lifecycle", "discovered "+kindLabel(r.Kind)+" pid "+fmt.Sprint(pid), now, false)
@@ -425,6 +427,16 @@ func (m *Monitor) Tick(now time.Time) {
 		} else if !t.cwdTried && m.canInspect(p) { // platforms where Scan cannot supply it cheaply
 			t.cwdTried = true
 			t.a.Cwd = m.sys.Cwd(pid)
+		}
+		if c, ok := m.sys.(sysproc.CwdChecker); ok && m.canInspect(p) {
+			if foreign, known := c.ForeignCwd(pid); known {
+				t.a.ForeignCwd = foreign
+			}
+		}
+		// A foreign process chose its own TMUX value, which need not be a pane of ours.
+		t.a.TmuxPane = t.tmuxPane
+		if t.a.ForeignCwd {
+			t.a.TmuxPane = ""
 		}
 		if r.Kind == KindMCP {
 			if owner := nearest(p.PPID, classify.KindAgent); owner != 0 {
@@ -464,7 +476,10 @@ func (m *Monitor) Tick(now time.Time) {
 		}
 
 		t.a.Controls = m.controlsFor(p, t)
-		if t.tsKind != "" && m.canInspect(p) {
+		if t.a.ForeignCwd {
+			// Transcripts are matched by path, and its paths are not ours.
+			dropSession(t)
+		} else if t.tsKind != "" && m.canInspect(p) {
 			withTranscripts = append(withTranscripts, t)
 		}
 		m.setProcStatus(t, p, now)
@@ -726,6 +741,17 @@ func (m *Monitor) setProcStatus(t *tracked, p *procfs.Proc, now time.Time) {
 			a.StatusNote = "new session (no transcript yet)"
 		}
 	}
+}
+
+// dropSession detaches a transcript and everything taken from it.
+func dropSession(t *tracked) {
+	t.sidPending = false
+	if t.tailer == nil && t.a.Session == nil {
+		return
+	}
+	t.tailer, t.a.Session = nil, nil
+	t.a.Model, t.a.Usage, t.a.CostUSD, t.a.Unpriced = "", pricing.Usage{}, 0, false
+	t.a.LastActivity = time.Time{}
 }
 
 // resolveSessions ties transcripts to processes: strong matches (open fd,

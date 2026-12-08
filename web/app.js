@@ -361,7 +361,7 @@ function renderDrawer() {
     ["unit", a.unit && `${a.unit}  (${a.unit_scope})`],
     ["unit memory", a.unit_memory && `${fmtBytes(a.unit_memory)}  (includes file cache)`],
     ["started", validTime(a.started_at) ? new Date(a.started_at).toLocaleString() : null],
-    ["cwd", a.cwd], ["tty", [a.tty, a.tmux_pane && "tmux " + a.tmux_pane].filter(Boolean).join("  ")],
+    ["cwd", a.cwd && a.foreign_cwd ? a.cwd + "  (in the agent's own filesystem)" : a.cwd], ["tty", [a.tty, a.tmux_pane && "tmux " + a.tmux_pane].filter(Boolean).join("  ")],
     ["cmdline", a.cmdline], ["model", a.model],
     ["session", a.session && `${a.session.id || "?"}  [${a.session.match}]`],
     ["transcript", a.session && home(a.session.path)],
