@@ -69,6 +69,8 @@ type OpenShell struct {
 	// is exported in a shell.
 	Env      map[string]string `json:"env,omitempty"`
 	Interval Duration          `json:"interval"` // default 10s, or the scan interval if longer
+	// Namespace must match the sandbox_label of the gateway's Docker driver.
+	Namespace string `json:"namespace,omitempty"` // default "default"
 }
 
 const openShellInterval = 10 * time.Second
@@ -81,6 +83,9 @@ func (o *OpenShell) validate(scan time.Duration) error {
 		if k == "" || strings.Contains(k, "=") {
 			return fmt.Errorf("openshell.env: bad variable name %q", k)
 		}
+	}
+	if strings.ContainsRune(o.Namespace, 0) {
+		return errors.New("openshell.namespace must not contain NUL")
 	}
 	if o.Interval.Duration == 0 {
 		o.Interval.Duration = max(openShellInterval, scan)

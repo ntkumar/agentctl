@@ -74,6 +74,8 @@ type Agent struct {
 	UnitScope    string              `json:"unit_scope,omitempty"`   // system | user
 	UnitMemory   uint64              `json:"unit_memory,omitempty"`  // bytes incl. file cache; only for a unit of the agent's own
 	UnitControl  bool                `json:"unit_control,omitempty"` // controls act on the whole unit
+	Sandbox      string              `json:"sandbox,omitempty"`      // OpenShell sandbox name (Docker driver)
+	SandboxID    string              `json:"sandbox_id,omitempty"`
 	StartedAt    time.Time           `json:"started_at"`
 	ExitedAt     *time.Time          `json:"exited_at,omitempty"`
 	Status       string              `json:"status"`
@@ -135,8 +137,9 @@ type Options struct {
 	// reports were applied. It is called without the monitor's state lock held.
 	OnReport func(ReportSample)
 	// Sandboxes, if set, is polled every SandboxInterval while Run runs.
-	Sandboxes       SandboxLister
-	SandboxInterval time.Duration
+	Sandboxes        SandboxLister
+	SandboxInterval  time.Duration
+	SandboxNamespace string // the gateway's sandbox_label; default openshell.DefaultNamespace
 }
 
 type tracked struct {
@@ -170,6 +173,8 @@ type tracked struct {
 type Monitor struct {
 	sandboxes  []openshell.Sandbox // guarded by mu, as is sandboxErr
 	sandboxErr string
+	volumes    map[string]openshell.Sandbox // channel volume name -> sandbox
+	scopes     map[string]*scopeVolume      // by container cgroup
 
 	o        Options
 	sys      sysproc.Source
@@ -234,7 +239,7 @@ func New(o Options) (*Monitor, error) {
 		selfUnit: selfUnit,
 		o:        o, sys: o.Sys, notice: notice, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
 		codexIdx: transcript.NewCodexIndex(), kick: make(chan struct{}, 1),
-		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{},
+		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{}, scopes: map[string]*scopeVolume{},
 	}, nil
 }
 
@@ -437,6 +442,7 @@ func (m *Monitor) Tick(now time.Time) {
 		}
 		t.lastSeen = now
 		m.setUnit(t, pid) // every pass: a process can be moved to a new unit after it starts
+		m.setSandbox(t, procs)
 		if p.Cwd != "" {
 			t.a.Cwd = p.Cwd
 		} else if !t.cwdTried && m.canInspect(p) { // platforms where Scan cannot supply it cheaply
@@ -499,6 +505,7 @@ func (m *Monitor) Tick(now time.Time) {
 		}
 		m.setProcStatus(t, p, now)
 	}
+	m.pruneScopes()
 	m.prevCPU = nextCPU
 	m.lastTick = now
 

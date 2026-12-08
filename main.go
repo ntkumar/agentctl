@@ -139,9 +139,11 @@ func run(args []string) error {
 
 	var sandboxes monitor.SandboxLister
 	var sandboxEvery time.Duration
+	var sandboxNamespace string
 	if o := cfg.OpenShell; o != nil {
 		if runtime.GOOS == "linux" {
 			sandboxes, sandboxEvery = openshell.New(openshell.Command(o.CLI, o.Env)), o.Interval.Duration
+			sandboxNamespace = o.Namespace
 		} else {
 			log.Warn("config: openshell is only supported on Linux; ignoring it")
 		}
@@ -149,20 +151,21 @@ func run(args []string) error {
 
 	hub := monitor.NewHub(2000)
 	mon, err := monitor.New(monitor.Options{
-		Sandboxes:       sandboxes,
-		SandboxInterval: sandboxEvery,
-		OnReport:        onReport,
-		ProcRoot:        *procRoot,
-		Home:            home,
-		Interval:        cfg.Interval.Duration,
-		Classifier:      classify.New(cfg.AgentRules),
-		Net:             nw,
-		Prices:          pricing.NewTable(cfg.Pricing),
-		IgnoreComms:     cfg.IgnoreComms,
-		ExitedRetention: cfg.ExitedRetention.Duration,
-		ReportTimeout:   cfg.ReportTimeout.Duration,
-		Hub:             hub,
-		Log:             log,
+		Sandboxes:        sandboxes,
+		SandboxInterval:  sandboxEvery,
+		SandboxNamespace: sandboxNamespace,
+		OnReport:         onReport,
+		ProcRoot:         *procRoot,
+		Home:             home,
+		Interval:         cfg.Interval.Duration,
+		Classifier:       classify.New(cfg.AgentRules),
+		Net:              nw,
+		Prices:           pricing.NewTable(cfg.Pricing),
+		IgnoreComms:      cfg.IgnoreComms,
+		ExitedRetention:  cfg.ExitedRetention.Duration,
+		ReportTimeout:    cfg.ReportTimeout.Duration,
+		Hub:              hub,
+		Log:              log,
 	})
 	if err != nil {
 		return err

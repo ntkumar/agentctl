@@ -224,12 +224,21 @@ function renderWarnings() {
 // ---- sandboxes -----------------------------------------------------------
 const PHASE_CLASS = { Ready: "active", Provisioning: "waiting", Error: "error" };
 
+// What the drawer says about an agent's sandbox.
+function sandboxText(a) {
+  const s = ((ui.state && ui.state.sandboxes) || []).find((x) => x.id === a.sandbox_id);
+  return `${a.sandbox}${s ? `  (${s.phase})` : ""}  · Pause, Stop and Kill act on the process; OpenShell is not told`;
+}
+
 // OpenShell sandboxes, as the gateway reports them. Read-only.
 function renderSandboxes() {
   const list = (ui.state && ui.state.sandboxes) || [];
   if (!list.length) { $("sandboxes").replaceChildren(); return; }
+  const agents = {};
+  for (const a of ui.state.agents) if (a.sandbox_id && !a.exited_at) agents[a.sandbox_id] = (agents[a.sandbox_id] || 0) + 1;
   const rows = list.map((s) => h("li", { class: "sandbox" },
     h("span", { class: "name", title: s.id }, s.name),
+    agents[s.id] ? h("span", { class: "exit" }, agents[s.id] === 1 ? "1 agent" : agents[s.id] + " agents") : null,
     h("span", { class: "st st-" + (PHASE_CLASS[s.phase] || "idle") }, h("span", { class: "dot" }), s.phase),
     s.exit_code == null ? null : h("span", { class: "exit" }, "exit " + s.exit_code)));
   $("sandboxes").replaceChildren(h("section", { class: "group" },
@@ -242,7 +251,7 @@ const RANK = { waiting: 0, error: 1, active: 2, stale: 3, paused: 4, idle: 5, zo
 
 function matches(a, q) {
   if (!q) return true;
-  return [a.name, a.cwd, a.model, String(a.pid || ""), a.cmdline, a.id, a.status, a.unit, ...Object.values(a.meta || {})]
+  return [a.name, a.cwd, a.model, String(a.pid || ""), a.cmdline, a.id, a.status, a.unit, a.sandbox, ...Object.values(a.meta || {})]
     .some((s) => (s || "").toLowerCase().includes(q));
 }
 
@@ -286,6 +295,7 @@ function buildCard(a, kids) {
     h("div", { class: "card-foot" },
       a.model && h("span", { class: "tag mono", title: a.model }, a.model),
       a.pid && h("span", { class: "tag mono" }, "pid " + a.pid),
+      a.sandbox && h("span", { class: "tag", title: "OpenShell sandbox" }, "sandbox · " + a.sandbox),
       live && validTime(a.started_at) && h("span", { class: "tag" }, "up " + fmtDur(Date.now() - Date.parse(a.started_at))),
       (a.conns || []).length > 0 && h("span", { class: "tag", title: a.conns.map((c) => c.host).join(", ") }, `${a.conns.length} conn`),
       kids.map((k) => h("span", { class: "tag link", title: `${k.name} (${k.status})`, onclick: (ev) => { ev.stopPropagation(); select(k.id); } }, "MCP · " + k.name)),
@@ -375,6 +385,7 @@ function renderDrawer() {
     ["id", a.id],
     ["pid", a.pid ? `${a.pid}  (${a.procs} proc${a.procs === 1 ? "" : "s"}, uid ${a.uid})` : null],
     ["unit", a.unit && `${a.unit}  (${a.unit_scope})`],
+    ["sandbox", a.sandbox && sandboxText(a)],
     ["unit memory", a.unit_memory && `${fmtBytes(a.unit_memory)}  (includes file cache)`],
     ["started", validTime(a.started_at) ? new Date(a.started_at).toLocaleString() : null],
     ["cwd", a.cwd && a.foreign_cwd ? a.cwd + "  (in the agent's own filesystem)" : a.cwd], ["tty", [a.tty, a.tmux_pane && "tmux " + a.tmux_pane].filter(Boolean).join("  ")],

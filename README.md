@@ -82,13 +82,15 @@ On Linux, agentctl can list [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShe
 "openshell": {
   "cli": "/usr/local/bin/openshell",
   "env": {},
-  "interval": "10s"
+  "interval": "10s",
+  "namespace": "default"
 }
 ```
 
 - `cli` is the absolute path of the `openshell` binary. `env` adds variables to its environment, such as `XDG_CONFIG_HOME`, `OPENSHELL_GATEWAY` or `OPENSHELL_WORKSPACE`; a service does not see what you export in a shell.
 - agentctl only runs `sandbox list`, so only the CLI's current workspace is shown. It never starts, stops or deletes a sandbox, and needs no Docker access. The CLI's own gateway credentials do allow more than listing.
-- Agents running inside a sandbox are not yet linked to it. Pause, Stop and Kill act on their processes without OpenShell knowing, so the phase may not change.
+- With the Docker driver, an agent running in a listed sandbox is tagged with its name. agentctl matches the volume mounted in the sandbox's container, read from `/proc`. `namespace` must match the driver's `sandbox_label` (default `default`). The volume naming is OpenShell's own and not documented: if it changes, agents are left untagged. Other drivers are not matched, and neither is Docker with the `cgroupfs` cgroup driver, as it has no `docker-<id>.scope` units.
+- Pause, Stop and Kill act on an agent's processes without OpenShell knowing, so the sandbox's phase may not change.
 - If the CLI fails, the list is emptied and the error is shown at the top of the page. Checked against the JSON output of OpenShell 0.1.11.
 
 ## Platform agents

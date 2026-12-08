@@ -63,6 +63,12 @@ type CwdChecker interface {
 	ForeignCwd(pid int) (foreign, known bool)
 }
 
+// MountInfoReader is optionally implemented by a Source that can read a
+// process's mounts, in the format of /proc/<pid>/mountinfo.
+type MountInfoReader interface {
+	MountInfo(pid int) ([]byte, error)
+}
+
 // New returns the Source for the running OS. procRoot is only used on Linux.
 func New(procRoot string) (Source, error) {
 	switch runtime.GOOS {
