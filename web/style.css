@@ -138,6 +138,7 @@ select { background: var(--card); border: 1px solid var(--line); border-radius: 
 .sandbox + .sandbox { border-top: 1px solid var(--line); }
 .sandbox .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .sandbox .exit { color: var(--muted); font-size: 12px; }
+.sandbox .denied { color: var(--red); font-size: 12px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; cursor: pointer; transition: border-color .15s, transform .15s, background .15s; display: flex; flex-direction: column; gap: 10px; position: relative; }
 .card:hover { background: var(--card-hover); border-color: var(--accent); transform: translateY(-1px); }

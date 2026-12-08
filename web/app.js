@@ -240,7 +240,8 @@ function renderSandboxes() {
     h("span", { class: "name", title: s.id }, s.name),
     agents[s.id] ? h("span", { class: "exit" }, agents[s.id] === 1 ? "1 agent" : agents[s.id] + " agents") : null,
     h("span", { class: "st st-" + (PHASE_CLASS[s.phase] || "idle") }, h("span", { class: "dot" }), s.phase),
-    s.exit_code == null ? null : h("span", { class: "exit" }, "exit " + s.exit_code)));
+    s.exit_code == null ? null : h("span", { class: "exit" }, "exit " + s.exit_code),
+    s.net_denied ? h("span", { class: "denied", title: `Last: ${s.last_denied}, ${clock(s.last_denied_at)}` }, s.net_denied + " denied") : null));
   $("sandboxes").replaceChildren(h("section", { class: "group" },
     h("h2", {}, "OpenShell sandboxes", h("span", { class: "count" }, list.length)),
     h("ul", { class: "sandboxes" }, rows)));
@@ -378,7 +379,7 @@ function renderDrawer() {
   const u = a.usage || {};
   const kids = ui.state.agents.filter((k) => k.parent_id === a.id);
   const parent = a.parent_id && ui.state.agents.find((p) => p.id === a.parent_id);
-  const events = ui.feed.filter((e) => e.agent_id === a.id).slice(-8).reverse();
+  const events = ui.feed.filter((e) => concerns(e, a)).slice(-8).reverse();
   const live = !a.exited_at;
   const rows = [
     ["status", `${a.status}${a.status_note ? " — " + a.status_note : ""}`],
@@ -424,6 +425,9 @@ function select(id) {
 }
 
 // ---- feed ----------------------------------------------------------------
+// An agent's events include the network decisions of the sandbox it is in.
+const concerns = (e, a) => e.agent_id === a.id || (!!a.sandbox_id && e.agent_id === "sandbox:" + a.sandbox_id);
+
 function feedItem(e) {
   return h("li", { class: e.sub ? "sub-agent" : "", onclick: () => ui.state && ui.state.agents.some((a) => a.id === e.agent_id) && select(e.agent_id) },
     h("time", { title: new Date(e.time).toLocaleString() }, clock(e.time)),
@@ -434,7 +438,9 @@ function feedItem(e) {
 function feedFilter(e) {
   const t = $("feedType").value;
   if (t && e.type !== t) return false;
-  return !(ui.feedScoped && ui.selected && e.agent_id !== ui.selected);
+  if (!ui.feedScoped || !ui.selected) return true;
+  const a = ui.state && ui.state.agents.find((x) => x.id === ui.selected);
+  return a ? concerns(e, a) : e.agent_id === ui.selected;
 }
 
 function renderFeed() {

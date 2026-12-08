@@ -88,8 +88,9 @@ On Linux, agentctl can list [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShe
 ```
 
 - `cli` is the absolute path of the `openshell` binary. `env` adds variables to its environment, such as `XDG_CONFIG_HOME`, `OPENSHELL_GATEWAY` or `OPENSHELL_WORKSPACE`; a service does not see what you export in a shell.
-- agentctl only runs `sandbox list`, so only the CLI's current workspace is shown. It never starts, stops or deletes a sandbox, and needs no Docker access. The CLI's own gateway credentials do allow more than listing.
+- agentctl only runs `sandbox list` and, for each Ready sandbox, `logs --tail`, so only the CLI's current workspace is shown. It never starts, stops or deletes a sandbox, and needs no Docker access. The CLI's own gateway credentials do allow more than listing.
 - With the Docker driver, an agent running in a listed sandbox is tagged with its name. agentctl matches the volume mounted in the sandbox's container, read from `/proc`. `namespace` must match the driver's `sandbox_label` (default `default`). The volume naming is OpenShell's own and not documented: if it changes, agents are left untagged. Other drivers are not matched, and neither is Docker with the `cgroupfs` cgroup driver, as it has no `docker-<id>.scope` units.
+- **Network decisions** from each sandbox's log appear in the activity feed (type Network), and the sandbox list counts the denied ones. A decision is shown once per sandbox, with at most 20 new ones a minute; for HTTP requests only the method, scheme and host are kept. They are held in memory only: they are lost when agentctl restarts, some can be missed while a stream reconnects, and OpenShell itself keeps a short log. The text comes from inside the sandbox, so treat it as a hint, not an audit trail. At most 32 sandboxes are followed.
 - Pause, Stop and Kill act on an agent's processes without OpenShell knowing, so the sandbox's phase may not change.
 - If the CLI fails, the list is emptied and the error is shown at the top of the page. Checked against the JSON output of OpenShell 0.1.11.
 
@@ -188,7 +189,7 @@ internal/procfs              /proc readers (stat, fds, environ)
 internal/classify            agent / MCP rules
 internal/netwatch            /proc/net/tcp{,6} + endpoint resolution
 internal/transcript          Claude Code + Codex tailers, session discovery, per-file usage extraction
-internal/openshell           OpenShell sandbox list, through the openshell CLI
+internal/openshell           OpenShell sandbox list and log following, through the openshell CLI
 internal/usage               usage history: scans transcripts, saves what reports add, buckets by local day
 internal/pricing             price table, cost
 internal/monitor             discovery loop, status, ingest, controls, event hub

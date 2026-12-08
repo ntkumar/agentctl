@@ -140,10 +140,12 @@ func run(args []string) error {
 	var sandboxes monitor.SandboxLister
 	var sandboxEvery time.Duration
 	var sandboxNamespace string
+	var sandboxLogs monitor.LogFollower
 	if o := cfg.OpenShell; o != nil {
 		if runtime.GOOS == "linux" {
 			sandboxes, sandboxEvery = openshell.New(openshell.Command(o.CLI, o.Env)), o.Interval.Duration
 			sandboxNamespace = o.Namespace
+			sandboxLogs = openshell.NewLogs(o.CLI, o.Env)
 		} else {
 			log.Warn("config: openshell is only supported on Linux; ignoring it")
 		}
@@ -154,6 +156,7 @@ func run(args []string) error {
 		Sandboxes:        sandboxes,
 		SandboxInterval:  sandboxEvery,
 		SandboxNamespace: sandboxNamespace,
+		SandboxLogs:      sandboxLogs,
 		OnReport:         onReport,
 		ProcRoot:         *procRoot,
 		Home:             home,
@@ -170,7 +173,15 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	go mon.Run(ctx)
+	monDone := make(chan struct{})
+	go func() { defer close(monDone); mon.Run(ctx) }()
+	defer func() { // let it stop the processes it started
+		stop()
+		select {
+		case <-monDone:
+		case <-time.After(3 * time.Second):
+		}
+	}()
 
 	ui, err := fs.Sub(webFS, "web")
 	if err != nil {

@@ -21,6 +21,7 @@ type SandboxLister interface {
 
 // runSandboxes polls on its own schedule, so that a slow CLI delays nothing else.
 func (m *Monitor) runSandboxes(ctx context.Context) {
+	defer m.streams.Done()
 	t := time.NewTicker(m.o.SandboxInterval)
 	defer t.Stop()
 	for {
@@ -62,6 +63,7 @@ func (m *Monitor) pollSandboxes(ctx context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.volumes = volumes
+	m.followSandboxes(ctx, list, err == nil)
 	changed := msg != m.sandboxErr || !slices.EqualFunc(list, m.sandboxes, sameSandbox)
 	m.sandboxes, m.sandboxErr = list, msg
 	if changed && !m.lastTick.IsZero() {

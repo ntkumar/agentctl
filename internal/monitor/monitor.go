@@ -114,7 +114,7 @@ type State struct {
 	Totals      Totals    `json:"totals"`
 	Warnings    []string  `json:"warnings,omitempty"`
 	// Sandboxes are OpenShell sandboxes, when that is configured.
-	Sandboxes []openshell.Sandbox `json:"sandboxes,omitempty"`
+	Sandboxes []SandboxState `json:"sandboxes,omitempty"`
 }
 
 // Options configures a Monitor.
@@ -140,6 +140,7 @@ type Options struct {
 	Sandboxes        SandboxLister
 	SandboxInterval  time.Duration
 	SandboxNamespace string // the gateway's sandbox_label; default openshell.DefaultNamespace
+	SandboxLogs      LogFollower
 }
 
 type tracked struct {
@@ -175,6 +176,11 @@ type Monitor struct {
 	sandboxErr string
 	volumes    map[string]openshell.Sandbox // channel volume name -> sandbox
 	scopes     map[string]*scopeVolume      // by container cgroup
+
+	netlog      map[string]*sandboxNet // by sandbox id; guarded by mu, as is streamsFull
+	streamsFull bool
+	streams     sync.WaitGroup // sandbox polling and log followers
+	streamDelay time.Duration  // first reconnect delay
 
 	o        Options
 	sys      sysproc.Source
@@ -240,10 +246,11 @@ func New(o Options) (*Monitor, error) {
 		o:        o, sys: o.Sys, notice: notice, selfPID: os.Getpid(), uid: uint32(os.Getuid()), bootTime: bt, ignore: ig,
 		codexIdx: transcript.NewCodexIndex(), kick: make(chan struct{}, 1),
 		tracked: map[string]*tracked{}, prevCPU: map[string]uint64{}, scopes: map[string]*scopeVolume{},
+		netlog: map[string]*sandboxNet{}, streamDelay: streamMin,
 	}, nil
 }
 
-// Run ticks until ctx is cancelled.
+// Run ticks until ctx is cancelled, then waits for what it started.
 func (m *Monitor) Run(ctx context.Context) {
 	t := time.NewTicker(m.o.Interval)
 	defer t.Stop()
@@ -253,11 +260,13 @@ func (m *Monitor) Run(ctx context.Context) {
 	}
 	pass()
 	if m.o.Sandboxes != nil {
+		m.streams.Add(1)
 		go m.runSandboxes(ctx) // after the first pass, so there is a snapshot to add to
 	}
 	for {
 		select {
 		case <-ctx.Done():
+			m.streams.Wait() // so that no CLI process is left running
 			return
 		case <-t.C:
 		case <-m.kick:
@@ -891,7 +900,7 @@ func (m *Monitor) snapshotLocked(now time.Time) *State {
 	if m.sandboxErr != "" {
 		st.Warnings = append(st.Warnings, m.sandboxErr)
 	}
-	st.Sandboxes = slices.Clone(m.sandboxes)
+	st.Sandboxes = m.sandboxStatesLocked()
 	for _, t := range m.tracked {
 		a := t.a
 		a.Conns = append([]netwatch.Conn(nil), a.Conns...)

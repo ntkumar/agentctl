@@ -1,5 +1,5 @@
-// Package openshell lists NVIDIA OpenShell sandboxes through the openshell CLI.
-// It only reads: nothing here changes a sandbox.
+// Package openshell lists NVIDIA OpenShell sandboxes through the openshell CLI
+// and follows their logs. It only reads: nothing here changes a sandbox.
 package openshell
 
 import (
@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"sort"
@@ -78,13 +77,10 @@ func (c *Client) List(ctx context.Context) ([]Sandbox, error) {
 // Command returns a Runner for the CLI at path, with env added to the daemon's
 // own environment. No shell is involved.
 func Command(path string, env map[string]string) Runner {
-	environ := os.Environ()
-	for k, v := range env {
-		environ = append(environ, k+"="+v) // the last value of a key wins
-	}
+	vars := environ(env)
 	return func(ctx context.Context, args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, path, args...)
-		cmd.Env = slices.Clone(environ)
+		cmd.Env = slices.Clone(vars)
 		cmd.WaitDelay = time.Second // do not wait for children holding the pipes
 		stdout, stderr := &capped{max: maxOutput}, &capped{max: 4 << 10}
 		cmd.Stdout, cmd.Stderr = stdout, stderr
